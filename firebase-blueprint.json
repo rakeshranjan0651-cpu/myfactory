@@ -2,12 +2,13 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Factory employee, manager, or executive user profile with RBAC role and approval limits.",
+      "description": "Factory employee, manager, or executive user profile with approval gate, granular module permissions, RBAC role, and approval limits.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 500 },
         "role": {
           "type": "string",
           "enum": [
@@ -17,8 +18,22 @@
             "Staff",
             "Daily-Wage Worker",
             "Accounts",
-            "Security Guard"
+            "Security Guard",
+            "guest"
           ]
+        },
+        "approved": { "type": "boolean" },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "dashboard": { "type": "boolean" },
+            "daily_entry": { "type": "boolean" },
+            "labour_logs": { "type": "boolean" },
+            "utilities_diesel": { "type": "boolean" },
+            "overheads": { "type": "boolean" },
+            "reports": { "type": "boolean" }
+          },
+          "required": ["dashboard", "daily_entry", "labour_logs", "utilities_diesel", "overheads", "reports"]
         },
         "department": {
           "type": "string",
@@ -40,7 +55,7 @@
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["uid", "name", "email", "role", "department", "site", "approval_limit", "active", "createdAt"]
+      "required": ["uid", "name", "email", "role", "approved", "permissions", "department", "site", "approval_limit", "active", "createdAt"]
     },
     "FactoryConfig": {
       "title": "FactoryConfig",

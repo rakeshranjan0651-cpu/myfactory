@@ -54,46 +54,68 @@ service cloud.firestore {
       return currentUserData().approval_limit;
     }
 
+    function isApprovedUser() {
+      return hasUserProfile()
+        && currentUserData().approved == true
+        && currentUserData().role != 'guest'
+        && currentUserData().active == true;
+    }
+
     function isCEO() {
-      return hasUserProfile() && currentRole() == 'CEO' && currentUserData().active == true;
+      return isApprovedUser() && currentRole() == 'CEO';
     }
 
     function isPlantHead() {
-      return hasUserProfile() && currentRole() == 'Plant Head' && currentUserData().active == true;
+      return isApprovedUser() && currentRole() == 'Plant Head';
     }
 
     function isDeptManager() {
-      return hasUserProfile() && currentRole() == 'Department Manager' && currentUserData().active == true;
+      return isApprovedUser() && currentRole() == 'Department Manager';
     }
 
     function isAccounts() {
-      return hasUserProfile() && currentRole() == 'Accounts' && currentUserData().active == true;
+      return isApprovedUser() && currentRole() == 'Accounts';
     }
 
     function isSecurityGuard() {
-      return hasUserProfile() && currentRole() == 'Security Guard' && currentUserData().active == true;
+      return isApprovedUser() && currentRole() == 'Security Guard';
     }
 
     function isSupervisor() {
       return isCEO() || isPlantHead() || isDeptManager();
     }
 
+    function isValidPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['dashboard', 'daily_entry', 'labour_logs', 'utilities_diesel', 'overheads', 'reports'])
+        && perms.keys().hasOnly(['dashboard', 'daily_entry', 'labour_logs', 'utilities_diesel', 'overheads', 'reports'])
+        && perms.dashboard is bool
+        && perms.daily_entry is bool
+        && perms.labour_logs is bool
+        && perms.utilities_diesel is bool
+        && perms.overheads is bool
+        && perms.reports is bool;
+    }
+
     // ------------------------------------------------------------------------
     // Entity Validation Helpers
     // ------------------------------------------------------------------------
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'department', 'site', 'approval_limit', 'active', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'department', 'site', 'approval_limit', 'daily_rate', 'active', 'createdAt'])
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'approved', 'permissions', 'department', 'site', 'approval_limit', 'active', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'photoURL', 'role', 'approved', 'permissions', 'department', 'site', 'approval_limit', 'daily_rate', 'active', 'createdAt'])
         && isValidId(data.uid)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 120
-        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
-        && data.role in ['CEO', 'Plant Head', 'Department Manager', 'Staff', 'Daily-Wage Worker', 'Accounts', 'Security Guard']
+        && data.email is string && data.email.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.role in ['CEO', 'Plant Head', 'Department Manager', 'Staff', 'Daily-Wage Worker', 'Accounts', 'Security Guard', 'guest']
+        && data.approved is bool
+        && isValidPermissions(data.permissions)
         && data.department in ['Store', 'Quality', 'PE/ME', 'PPC', 'Customer Coordination', 'Accounts', 'Consultation', 'Security', 'Executive']
         && data.site is string && data.site.size() > 0 && data.site.size() <= 80
         && data.approval_limit is number && data.approval_limit >= 0
         && (!('daily_rate' in data) || (data.daily_rate is number && data.daily_rate >= 0))
         && data.active is bool
-        && data.createdAt is string && data.createdAt.size() <= 64;
+        && (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64));
     }
 
     function isValidExpense(data) {
@@ -230,32 +252,42 @@ service cloud.firestore {
         (isDeptManager() && resource.data.department == currentDept())
       );
 
-      allow list: if isSignedIn() && (
+      allow list: if isApprovedUser() && (
         isCEO() || isPlantHead() || isAccounts() ||
         (isDeptManager() && resource.data.department == currentDept()) ||
         resource.data.uid == request.auth.uid
       );
 
-      // Only CEO can create arbitrary user profiles; a newly authenticated user may bootstrap own Staff profile with 0 limit
+      // Only CEO can create approved/privileged user profiles; new self-registrations MUST be unapproved guest with all permissions false
       allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
         isCEO() ||
         (
           request.auth.uid == userId &&
           incoming().uid == request.auth.uid &&
-          incoming().role == 'Staff' &&
-          incoming().approval_limit == 0
+          incoming().role == 'guest' &&
+          incoming().approved == false &&
+          incoming().approval_limit == 0 &&
+          incoming().permissions.dashboard == false &&
+          incoming().permissions.daily_entry == false &&
+          incoming().permissions.labour_logs == false &&
+          incoming().permissions.utilities_diesel == false &&
+          incoming().permissions.overheads == false &&
+          incoming().permissions.reports == false
         )
       );
 
-      // Only CEO can change role, department, site, approval_limit, active, or daily_rate
+      // Only CEO can approve accounts, change role, permissions, department, site, approval_limit, active, or daily_rate
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
         isCEO() ||
         (
           request.auth.uid == userId &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoURL']) &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
-          incoming().approval_limit == existing().approval_limit
+          incoming().approved == existing().approved &&
+          incoming().permissions == existing().permissions &&
+          incoming().approval_limit == existing().approval_limit &&
+          incoming().active == existing().active
         )
       );
 
@@ -266,7 +298,7 @@ service cloud.firestore {
     // /factory_config/{configId}
     // ------------------------------------------------------------------------
     match /factory_config/{configId} {
-      allow read: if hasUserProfile();
+      allow read: if isApprovedUser();
       allow create, update, delete: if isCEO() && isValidId(configId);
     }
 
@@ -275,25 +307,25 @@ service cloud.firestore {
     // HARD RULE: Never allow submitter to approve, return, or reject own request
     // ------------------------------------------------------------------------
     match /expenses/{expenseId} {
-      allow get: if hasUserProfile() && isValidId(expenseId) && (
+      allow get: if isApprovedUser() && isValidId(expenseId) && (
         isCEO() || isPlantHead() || isAccounts() ||
         existing().submitterId == request.auth.uid ||
         (isDeptManager() && existing().department == currentDept())
       );
 
-      allow list: if hasUserProfile() && (
+      allow list: if isApprovedUser() && (
         isCEO() || isPlantHead() || isAccounts() ||
         resource.data.submitterId == request.auth.uid ||
         (isDeptManager() && resource.data.department == currentDept())
       );
 
-      allow create: if hasUserProfile() && isValidId(expenseId) && isValidExpense(incoming())
+      allow create: if isApprovedUser() && isValidId(expenseId) && isValidExpense(incoming())
         && incoming().submitterId == request.auth.uid
         && incoming().status in ['Draft', 'Submitted']
         && incoming().actualAmount == null
         && incoming().approvedById == null;
 
-      allow update: if hasUserProfile() && isValidId(expenseId) && isValidExpense(incoming())
+      allow update: if isApprovedUser() && isValidId(expenseId) && isValidExpense(incoming())
         // Terminal states cannot be modified
         && !(existing().status in ['Rejected', 'Closed'])
         // Immutable submitter ownership
@@ -351,22 +383,22 @@ service cloud.firestore {
     // /attendance/{recordId}
     // ------------------------------------------------------------------------
     match /attendance/{recordId} {
-      allow get: if hasUserProfile() && isValidId(recordId) && (
+      allow get: if isApprovedUser() && isValidId(recordId) && (
         isCEO() || isPlantHead() || isAccounts() ||
         existing().userId == request.auth.uid ||
         (isDeptManager() && existing().department == currentDept())
       );
 
-      allow list: if hasUserProfile() && (
+      allow list: if isApprovedUser() && (
         isCEO() || isPlantHead() || isAccounts() ||
         resource.data.userId == request.auth.uid ||
         (isDeptManager() && resource.data.department == currentDept())
       );
 
-      allow create: if hasUserProfile() && isValidId(recordId) && isValidAttendance(incoming())
+      allow create: if isApprovedUser() && isValidId(recordId) && isValidAttendance(incoming())
         && (incoming().userId == request.auth.uid || isSupervisor());
 
-      allow update: if hasUserProfile() && isValidId(recordId) && isValidAttendance(incoming())
+      allow update: if isApprovedUser() && isValidId(recordId) && isValidAttendance(incoming())
         && incoming().userId == existing().userId
         && (
           // Worker/Staff clocks out or requests correction on own record
@@ -390,22 +422,22 @@ service cloud.firestore {
     // /wage_payouts/{payoutId}
     // ------------------------------------------------------------------------
     match /wage_payouts/{payoutId} {
-      allow get: if hasUserProfile() && isValidId(payoutId) && (
+      allow get: if isApprovedUser() && isValidId(payoutId) && (
         isCEO() || isPlantHead() || isAccounts() ||
         existing().workerId == request.auth.uid ||
         (isDeptManager() && existing().department == currentDept())
       );
 
-      allow list: if hasUserProfile() && (
+      allow list: if isApprovedUser() && (
         isCEO() || isPlantHead() || isAccounts() ||
         resource.data.workerId == request.auth.uid ||
         (isDeptManager() && resource.data.department == currentDept())
       );
 
-      allow create: if hasUserProfile() && isValidId(payoutId) && isValidWagePayout(incoming())
+      allow create: if isApprovedUser() && isValidId(payoutId) && isValidWagePayout(incoming())
         && (isSupervisor() || isAccounts());
 
-      allow update: if hasUserProfile() && isValidId(payoutId) && isValidWagePayout(incoming()) && (
+      allow update: if isApprovedUser() && isValidId(payoutId) && isValidWagePayout(incoming()) && (
         (isSupervisor() && incoming().diff(existing()).affectedKeys().hasOnly(['confirmedDays', 'amountOwed', 'status', 'confirmedById', 'confirmedByName', 'updatedAt'])) ||
         ((isAccounts() || isCEO()) && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'status', 'paidAt', 'paymentRef', 'updatedAt']))
       );
@@ -417,13 +449,13 @@ service cloud.firestore {
     // /operating_bills/{billId}
     // ------------------------------------------------------------------------
     match /operating_bills/{billId} {
-      allow read: if hasUserProfile() && (isCEO() || isPlantHead() || isAccounts() || isDeptManager());
+      allow read: if isApprovedUser() && (isCEO() || isPlantHead() || isAccounts() || isDeptManager());
 
-      allow create: if hasUserProfile() && isValidId(billId) && isValidOperatingBill(incoming())
+      allow create: if isApprovedUser() && isValidId(billId) && isValidOperatingBill(incoming())
         && incoming().createdById == request.auth.uid
         && (isCEO() || isPlantHead() || isAccounts());
 
-      allow update: if hasUserProfile() && isValidId(billId) && isValidOperatingBill(incoming())
+      allow update: if isApprovedUser() && isValidId(billId) && isValidOperatingBill(incoming())
         && (isCEO() || isPlantHead() || isAccounts())
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'paymentRef', 'invoiceUrl', 'invoiceFileName', 'updatedAt']);
 
@@ -435,23 +467,23 @@ service cloud.firestore {
     // Original meter & diesel stock readings are IMMUTABLE once logged.
     // ------------------------------------------------------------------------
     match /diesel_meter_logs/{logId} {
-      allow get: if hasUserProfile() && isValidId(logId) && (
+      allow get: if isApprovedUser() && isValidId(logId) && (
         isCEO() || isPlantHead() || isAccounts() || isDeptManager() ||
         (isSecurityGuard() && existing().site == currentSite())
       );
 
-      allow list: if hasUserProfile() && (
+      allow list: if isApprovedUser() && (
         isCEO() || isPlantHead() || isAccounts() || isDeptManager() ||
         (isSecurityGuard() && resource.data.site == currentSite())
       );
 
-      allow create: if hasUserProfile() && isValidId(logId) && isValidDieselMeterLog(incoming())
+      allow create: if isApprovedUser() && isValidId(logId) && isValidDieselMeterLog(incoming())
         && incoming().guardId == request.auth.uid
         && (isSecurityGuard() || isSupervisor())
         && (!isSecurityGuard() || incoming().site == currentSite());
 
       // Managers can ONLY acknowledge discrepancies and append a managerNote; original readings are immutable
-      allow update: if hasUserProfile() && isValidId(logId) && isValidDieselMeterLog(incoming())
+      allow update: if isApprovedUser() && isValidId(logId) && isValidDieselMeterLog(incoming())
         && isSupervisor()
         && incoming().electricityMeterReading == existing().electricityMeterReading
         && incoming().openingDieselStock == existing().openingDieselStock

@@ -17,6 +17,7 @@ import {
   canUserVerifyOrPayExpense,
   canViewExpense,
 } from '../utils/routing';
+import { isSectionPermitted } from '../utils/permissions';
 import { StatusBadge } from './StatusBadge';
 
 export function OverviewDashboard() {
@@ -115,14 +116,16 @@ export function OverviewDashboard() {
             {currentUser.role} · {currentUser.department} · {currentUser.site}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setActiveSection('expenses')}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <span>Open Expense Workspace</span>
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </button>
+        {isSectionPermitted(currentUser, 'expenses') && (
+          <button
+            type="button"
+            onClick={() => setActiveSection('expenses')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <span>Open Expense Workspace</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       {/* Top KPI Summary Cards */}
@@ -230,13 +233,15 @@ export function OverviewDashboard() {
               Items routed to {currentUser.role} requiring approval, revision, or verification
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveSection('expenses')}
-            className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap cursor-pointer"
-          >
-            View all expenses
-          </button>
+          {isSectionPermitted(currentUser, 'expenses') && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('expenses')}
+              className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              View all expenses
+            </button>
+          )}
         </div>
 
         {pendingActionExpenses.length === 0 ? (
@@ -246,7 +251,9 @@ export function OverviewDashboard() {
               No pending actions in your queue
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Switch roles in the top Demo Role Switcher or submit a new expense request.
+              {currentUser.role === 'CEO'
+                ? 'Use the CEO Role Preview bar above or review items in Expenses.'
+                : 'Your approval and revision queue is currently clear.'}
             </p>
           </div>
         ) : (

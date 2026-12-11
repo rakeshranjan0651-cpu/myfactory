@@ -10,74 +10,22 @@ import {
   X,
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import type { NavSection, UserRole } from '../types';
+import type { NavSection } from '../types';
+import { isSectionPermitted } from '../utils/permissions';
 
 interface NavItem {
   id: NavSection;
   label: string;
   icon: typeof LayoutDashboard;
-  roles: UserRole[];
 }
 
 const NAV_ITEMS: NavItem[] = [
-  {
-    id: 'overview',
-    label: 'Overview',
-    icon: LayoutDashboard,
-    roles: ['CEO', 'Plant Head', 'Department Manager', 'Staff', 'Accounts'],
-  },
-  {
-    id: 'expenses',
-    label: 'Expenses',
-    icon: ReceiptIndianRupee,
-    roles: ['CEO', 'Plant Head', 'Department Manager', 'Staff', 'Accounts'],
-  },
-  {
-    id: 'attendance',
-    label: 'Attendance & Wages',
-    icon: Clock,
-    roles: [
-      'CEO',
-      'Plant Head',
-      'Department Manager',
-      'Staff',
-      'Daily-Wage Worker',
-      'Accounts',
-      'Security Guard',
-    ],
-  },
-  {
-    id: 'bills',
-    label: 'Operating Bills',
-    icon: FileSpreadsheet,
-    roles: ['CEO', 'Plant Head', 'Department Manager', 'Accounts'],
-  },
-  {
-    id: 'diesel',
-    label: 'Diesel & Meter Log',
-    icon: Fuel,
-    roles: [
-      'CEO',
-      'Plant Head',
-      'Department Manager',
-      'Accounts',
-      'Security Guard',
-    ],
-  },
-  {
-    id: 'settings',
-    label: 'Settings & Seed',
-    icon: Settings,
-    roles: [
-      'CEO',
-      'Plant Head',
-      'Department Manager',
-      'Staff',
-      'Daily-Wage Worker',
-      'Accounts',
-      'Security Guard',
-    ],
-  },
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'expenses', label: 'Expenses', icon: ReceiptIndianRupee },
+  { id: 'attendance', label: 'Attendance & Wages', icon: Clock },
+  { id: 'bills', label: 'Operating Bills', icon: FileSpreadsheet },
+  { id: 'diesel', label: 'Diesel & Meter Log', icon: Fuel },
+  { id: 'settings', label: 'Settings & Approvals', icon: Settings },
 ];
 
 export function Sidebar({
@@ -94,8 +42,16 @@ export function Sidebar({
   const { currentUser, activeSection, setActiveSection } = useFactory();
 
   const visibleItems = NAV_ITEMS.filter((item) =>
-    item.roles.includes(currentUser.role)
+    isSectionPermitted(currentUser, item.id)
   );
+
+  const initials =
+    currentUser.name
+      .split(' ')
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() || '')
+      .join('') || 'U';
 
   const handleSelect = (id: NavSection) => {
     setActiveSection(id);
@@ -134,7 +90,10 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Main navigation">
+      <nav
+        className="flex-1 p-3 space-y-1 overflow-y-auto"
+        aria-label="Main navigation"
+      >
         {visibleItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeSection === item.id;
@@ -159,14 +118,27 @@ export function Sidebar({
 
       {/* Active User Footer */}
       {!collapsed && (
-        <div className="p-4 border-t border-slate-200 bg-slate-50/70">
-          <div className="text-sm font-semibold text-slate-900 truncate">
-            {currentUser.name}
+        <div className="p-4 border-t border-slate-200 bg-slate-50/70 flex items-center gap-3">
+          {currentUser.photoURL ? (
+            <img
+              src={currentUser.photoURL}
+              alt={currentUser.name}
+              className="h-9 w-9 rounded-md object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="h-9 w-9 rounded-md bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+              {initials}
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-slate-900 truncate">
+              {currentUser.name}
+            </div>
+            <div className="text-xs text-slate-500 mt-0.5 truncate">
+              {currentUser.role} · {currentUser.department}
+            </div>
+            <div className="text-xs text-slate-500 truncate">{currentUser.site}</div>
           </div>
-          <div className="text-xs text-slate-500 mt-0.5 truncate">
-            {currentUser.role} · {currentUser.department}
-          </div>
-          <div className="text-xs text-slate-500 truncate">{currentUser.site}</div>
         </div>
       )}
     </div>

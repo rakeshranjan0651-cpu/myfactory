@@ -15,6 +15,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
@@ -40,21 +41,23 @@ import {
   SEED_USERS,
   SEED_WAGE_PAYOUTS,
 } from '../data/seedData';
-import type {
-  AttendanceCorrection,
-  AttendanceRecord,
-  AuditEntry,
-  BillType,
-  Department,
-  DieselMeterLog,
-  ExpenseRequest,
-  ExpenseStatus,
-  FactoryConfig,
-  NavSection,
-  OperatingBill,
-  UserProfile,
-  UserRole,
-  WagePayout,
+import {
+  DEFAULT_GUEST_PERMISSIONS,
+  type AttendanceCorrection,
+  type AttendanceRecord,
+  type AuditEntry,
+  type BillType,
+  type Department,
+  type DieselMeterLog,
+  type ExpenseRequest,
+  type ExpenseStatus,
+  type FactoryConfig,
+  type NavSection,
+  type OperatingBill,
+  type UserPermissions,
+  type UserProfile,
+  type UserRole,
+  type WagePayout,
 } from '../types';
 import { generateDocId, todayISO } from '../utils/formatters';
 import {
@@ -62,6 +65,54 @@ import {
   canUserVerifyOrPayExpense,
   computeExpenseRoute,
 } from '../utils/routing';
+
+function normalizeUserProfile(
+  raw: Record<string, unknown>,
+  fallbackUid: string
+): UserProfile {
+  const role = (typeof raw.role === 'string' ? raw.role : 'guest') as UserRole;
+  const createdRaw = raw.createdAt as
+    | string
+    | { toDate?: () => Date }
+    | undefined;
+  const createdAt =
+    typeof createdRaw === 'string'
+      ? createdRaw
+      : createdRaw && typeof createdRaw.toDate === 'function'
+      ? createdRaw.toDate().toISOString()
+      : new Date().toISOString();
+
+  const rawPerms = (raw.permissions || {}) as Partial<UserPermissions>;
+  const permissions: UserPermissions = {
+    dashboard: Boolean(rawPerms.dashboard),
+    daily_entry: Boolean(rawPerms.daily_entry),
+    labour_logs: Boolean(rawPerms.labour_logs),
+    utilities_diesel: Boolean(rawPerms.utilities_diesel),
+    overheads: Boolean(rawPerms.overheads),
+    reports: Boolean(rawPerms.reports),
+  };
+
+  return {
+    uid: typeof raw.uid === 'string' ? raw.uid : fallbackUid,
+    name: typeof raw.name === 'string' ? raw.name : 'New User',
+    email: typeof raw.email === 'string' ? raw.email : '',
+    photoURL: typeof raw.photoURL === 'string' ? raw.photoURL : '',
+    role,
+    approved: raw.approved === true && role !== 'guest',
+    permissions,
+    department: (typeof raw.department === 'string'
+      ? raw.department
+      : 'Store') as Department,
+    site: typeof raw.site === 'string' ? raw.site : 'Plant 1 - Chakan',
+    approval_limit:
+      typeof raw.approval_limit === 'number' ? raw.approval_limit : 0,
+    ...(typeof raw.daily_rate === 'number'
+      ? { daily_rate: raw.daily_rate }
+      : {}),
+    active: raw.active !== false,
+    createdAt,
+  };
+}
 
 const DEMO_STORAGE_KEY = 'forgeops_demo_state_v1';
 
@@ -79,9 +130,23 @@ function loadInitialDemoState(): DemoState {
   try {
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as DemoState;
-      if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.expenses)) {
-        return parsed;
+      const parsed = JSON.parse(raw) as Partial<DemoState>;
+      if (
+        parsed &&
+        Array.isArray(parsed.users) &&
+        parsed.users.length > 0 &&
+        Array.isArray(parsed.expenses) &&
+        parsed.config
+      ) {
+        return {
+          users: parsed.users,
+          config: parsed.config,
+          expenses: parsed.expenses,
+          attendance: Array.isArray(parsed.attendance) ? parsed.attendance : SEED_ATTENDANCE,
+          wagePayouts: Array.isArray(parsed.wagePayouts) ? parsed.wagePayouts : SEED_WAGE_PAYOUTS,
+          bills: Array.isArray(parsed.bills) ? parsed.bills : SEED_BILLS,
+          dieselLogs: Array.isArray(parsed.dieselLogs) ? parsed.dieselLogs : SEED_DIESEL_LOGS,
+        };
       }
     }
   } catch {
@@ -104,12 +169,15 @@ interface FactoryContextValue {
   firebaseStatusMessage: string;
   firebaseConnected: boolean;
   firebaseUser: FirebaseUser | null;
+  firebaseProfile: UserProfile | null;
   authReady: boolean;
+  isApprovedUser: boolean;
   isDemoPreviewMode: boolean;
   setDemoPreviewMode: (enabled: boolean) => void;
   demoRole: UserRole;
   switchDemoRole: (role: UserRole) => void;
   currentUser: UserProfile;
+  refreshApprovalStatus: () => Promise<void>;
   // Navigation
   activeSection: NavSection;
   setActiveSection: (s: NavSection) => void;
@@ -216,7 +284,8 @@ const FactoryContext = createContext<FactoryContextValue | null>(null);
 
 export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const [demoState, setDemoState] = useState<DemoState>(loadInitialDemoState);
-  const [demoPreviewMode, setDemoPreviewMode] = useState<boolean>(true);
+  // Lockdown: never open demo dashboard by default
+  const [demoPreviewMode, setDemoPreviewMode] = useState<boolean>(false);
   const [demoRole, setDemoRole] = useState<UserRole>('CEO');
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
 
@@ -227,10 +296,10 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const [firebaseStatusMessage, setFirebaseStatusMessage] = useState<string>(
     isFirebaseConfigured
       ? 'Connecting to Firebase project my-factory-e065c...'
-      : 'Firebase web apiKey/appId not yet pasted in src/firebaseConfig.ts — running Demo Preview mode.'
+      : 'Firebase web apiKey/appId not yet configured in src/firebaseConfig.ts.'
   );
 
-  // Live Firestore collections (used when signed in and not in demoPreviewMode)
+  // Live Firestore collections (only populated for approved users)
   const [liveUsers, setLiveUsers] = useState<UserProfile[]>([]);
   const [liveConfig, setLiveConfig] = useState<FactoryConfig>(DEFAULT_FACTORY_CONFIG);
   const [liveExpenses, setLiveExpenses] = useState<ExpenseRequest[]>([]);
@@ -264,7 +333,47 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     }
   }, [demoState]);
 
-  // Test Firebase connection & watch auth state
+  const fetchOrCreateUserProfile = useCallback(
+    async (user: FirebaseUser): Promise<UserProfile | null> => {
+      if (!db) return null;
+      const userRef = doc(db, 'users', user.uid);
+      const userSnap = await getDoc(userRef);
+
+      if (userSnap.exists()) {
+        return normalizeUserProfile(
+          userSnap.data() as Record<string, unknown>,
+          user.uid
+        );
+      }
+
+      const guestPayload = {
+        uid: user.uid,
+        email: user.email || '',
+        name: user.displayName || 'New User',
+        photoURL: user.photoURL || '',
+        role: 'guest' as const,
+        approved: false,
+        permissions: { ...DEFAULT_GUEST_PERMISSIONS },
+        department: 'Store' as const,
+        site: 'Plant 1 - Chakan',
+        approval_limit: 0,
+        active: true,
+        createdAt: serverTimestamp(),
+      };
+
+      await setDoc(userRef, guestPayload);
+      return normalizeUserProfile(
+        {
+          ...guestPayload,
+          createdAt: new Date().toISOString(),
+        },
+        user.uid
+      );
+    },
+    []
+  );
+
+  // Test Firebase connection & watch auth state (fetches users/{uid} BEFORE rendering UI)
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
       setAuthReady(true);
@@ -276,48 +385,95 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
       setFirebaseStatusMessage(res.message);
     });
 
+    let profileUnsub: (() => void) | null = null;
+
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (profileUnsub) {
+        profileUnsub();
+        profileUnsub = null;
+      }
+
+      setAuthReady(false);
       setFirebaseUser(user);
+
       if (user && db) {
         try {
-          const userSnap = await getDoc(doc(db, 'users', user.uid));
-          if (userSnap.exists()) {
-            setFirebaseProfile(userSnap.data() as UserProfile);
-          } else {
-            // Bootstrap initial Staff profile for new login
-            const newProfile: UserProfile = {
-              uid: user.uid,
-              name: user.displayName || user.email?.split('@')[0] || 'Factory User',
-              email: user.email || '',
-              role: 'Staff',
-              department: 'Store',
-              site: 'Plant 1 - Chakan',
-              approval_limit: 0,
-              active: true,
-              createdAt: new Date().toISOString(),
-            };
-            await setDoc(doc(db, 'users', user.uid), newProfile);
-            setFirebaseProfile(newProfile);
-          }
+          const profile = await fetchOrCreateUserProfile(user);
+          setFirebaseProfile(profile);
           setDemoPreviewMode(false);
+
+          // Listen to own profile document for real-time approval/revocation
+          profileUnsub = onSnapshot(
+            doc(db, 'users', user.uid),
+            (snap) => {
+              if (snap.exists()) {
+                setFirebaseProfile(
+                  normalizeUserProfile(
+                    snap.data() as Record<string, unknown>,
+                    user.uid
+                  )
+                );
+              }
+            },
+            (err) => {
+              console.warn('Own profile listener warning:', err);
+            }
+          );
         } catch (err) {
-          console.warn('Could not fetch Firestore user profile:', err);
+          console.warn('Could not fetch or create Firestore user profile:', err);
+          setFirebaseProfile({
+            uid: user.uid,
+            email: user.email || '',
+            name: user.displayName || 'New User',
+            photoURL: user.photoURL || '',
+            role: 'guest',
+            approved: false,
+            permissions: { ...DEFAULT_GUEST_PERMISSIONS },
+            department: 'Store',
+            site: 'Plant 1 - Chakan',
+            approval_limit: 0,
+            active: true,
+            createdAt: new Date().toISOString(),
+          });
         }
       } else {
         setFirebaseProfile(null);
+        setLiveUsers([]);
+        setLiveExpenses([]);
+        setLiveAttendance([]);
+        setLiveWages([]);
+        setLiveBills([]);
+        setLiveDieselLogs([]);
       }
       setAuthReady(true);
     });
 
-    return () => unsub();
-  }, []);
+    return () => {
+      if (profileUnsub) profileUnsub();
+      unsub();
+    };
+  }, [fetchOrCreateUserProfile]);
+
+  const isApprovedUser = Boolean(
+    firebaseUser &&
+      firebaseProfile &&
+      firebaseProfile.approved === true &&
+      firebaseProfile.role !== 'guest' &&
+      firebaseProfile.active !== false
+  );
+
+  // Demo preview mode is strictly forbidden for unauthenticated or unapproved Firebase users;
+  // only an approved CEO (or offline unconfigured build when explicitly toggled) can preview roles.
+  const canUseDemoPreview =
+    (!isFirebaseConfigured && demoPreviewMode) ||
+    (isApprovedUser && firebaseProfile?.role === 'CEO' && demoPreviewMode);
 
   const usingLiveFirestore =
-    isFirebaseConfigured && Boolean(firebaseUser) && !demoPreviewMode && Boolean(db);
+    isFirebaseConfigured && isApprovedUser && !canUseDemoPreview && Boolean(db);
 
-  // Live Firestore subscriptions when authenticated & in Live Mode
+  // Live Firestore subscriptions ONLY when authenticated, approved, and not in CEO role preview
   useEffect(() => {
-    if (!usingLiveFirestore || !db || !firebaseUser) return;
+    if (!usingLiveFirestore || !db || !firebaseUser || !isApprovedUser) return;
     setLoadingData(true);
 
     const unsubs: Array<() => void> = [];
@@ -332,9 +488,11 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
           `Firestore access error on ${path}. Deploy firestore.rules to my-factory-e065c or use Demo Role Switcher.`
         );
         console.warn('Firestore listener fallback:', msg);
-        setDemoPreviewMode(true);
+        if (firebaseProfile?.role === 'CEO') {
+          setDemoPreviewMode(true);
+        }
         showToast(
-          'Firestore rules denied read — switched to Demo Preview. Deploy firestore.rules to my-factory-e065c.',
+          'Firestore rules denied read. Deploy updated firestore.rules to my-factory-e065c.',
           'error'
         );
       }
@@ -417,9 +575,9 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [usingLiveFirestore, firebaseUser, showToast]);
+  }, [usingLiveFirestore, firebaseUser, isApprovedUser, showToast]);
 
-  const users = usingLiveFirestore && liveUsers.length > 0 ? liveUsers : demoState.users;
+  const users = usingLiveFirestore ? liveUsers.map((u) => normalizeUserProfile(u as unknown as Record<string, unknown>, u.uid)) : demoState.users;
   const config = usingLiveFirestore ? liveConfig : demoState.config;
   const expenses = usingLiveFirestore ? liveExpenses : demoState.expenses;
   const attendance = usingLiveFirestore ? liveAttendance : demoState.attendance;
@@ -428,19 +586,40 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const dieselLogs = usingLiveFirestore ? liveDieselLogs : demoState.dieselLogs;
 
   const currentUser: UserProfile = useMemo(() => {
-    if (usingLiveFirestore && firebaseProfile) {
+    if (canUseDemoPreview) {
+      const matched =
+        demoState.users.find((u) => u.role === demoRole) ||
+        demoState.users[0] ||
+        SEED_USERS[0];
+      return matched;
+    }
+    if (firebaseProfile) {
       return firebaseProfile;
     }
-    const matched =
-      demoState.users.find((u) => u.role === demoRole) || demoState.users[0];
-    return matched;
-  }, [usingLiveFirestore, firebaseProfile, demoState.users, demoRole]);
+    return {
+      uid: firebaseUser?.uid || 'guest',
+      name: firebaseUser?.displayName || 'New User',
+      email: firebaseUser?.email || '',
+      photoURL: firebaseUser?.photoURL || '',
+      role: 'guest',
+      approved: false,
+      permissions: { ...DEFAULT_GUEST_PERMISSIONS },
+      department: 'Store',
+      site: 'Plant 1 - Chakan',
+      approval_limit: 0,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+  }, [canUseDemoPreview, demoState.users, demoRole, firebaseProfile, firebaseUser]);
 
   const switchDemoRole = useCallback(
     (role: UserRole) => {
+      if (isFirebaseConfigured && firebaseProfile?.role !== 'CEO') {
+        showToast('Role preview is restricted to approved CEOs.', 'error');
+        return;
+      }
       setDemoRole(role);
       setDemoPreviewMode(true);
-      // Automatically route to role-appropriate default section if current section is inaccessible
       if (role === 'Daily-Wage Worker') {
         setActiveSection('attendance');
       } else if (role === 'Security Guard') {
@@ -448,45 +627,75 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
       }
       showToast(`Previewing as ${role}`, 'info');
     },
-    [showToast]
+    [isFirebaseConfigured, firebaseProfile?.role, showToast]
   );
+
+  const refreshApprovalStatus = useCallback(async () => {
+    if (!firebaseUser || !db) return;
+    try {
+      const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
+      if (snap.exists()) {
+        const normalized = normalizeUserProfile(
+          snap.data() as Record<string, unknown>,
+          firebaseUser.uid
+        );
+        setFirebaseProfile(normalized);
+        if (normalized.approved && normalized.role !== 'guest') {
+          showToast('Account approved! Loading workspace...', 'success');
+        } else {
+          showToast('Still awaiting administrator approval.', 'info');
+        }
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to refresh status',
+        'error'
+      );
+    }
+  }, [firebaseUser, showToast]);
 
   // Auth Actions
   const loginWithGoogle = useCallback(async () => {
     await signInWithGoogle();
     setDemoPreviewMode(false);
-    showToast('Signed in with Google', 'success');
-  }, [showToast]);
+  }, []);
 
   const loginWithEmail = useCallback(
     async (email: string, password: string) => {
       await signInWithEmail(email, password);
       setDemoPreviewMode(false);
-      showToast('Signed in successfully', 'success');
     },
-    [showToast]
+    []
   );
 
   const signupWithEmail = useCallback(
     async (email: string, password: string, name: string) => {
       const cred = await registerWithEmail(email, password);
       if (db && cred.user) {
-        const profile: UserProfile = {
+        const guestPayload = {
           uid: cred.user.uid,
-          name: name.trim() || email.split('@')[0],
-          email,
-          role: 'Staff',
-          department: 'Store',
+          email: cred.user.email || email,
+          name: name.trim() || cred.user.displayName || 'New User',
+          photoURL: cred.user.photoURL || '',
+          role: 'guest' as const,
+          approved: false,
+          permissions: { ...DEFAULT_GUEST_PERMISSIONS },
+          department: 'Store' as const,
           site: 'Plant 1 - Chakan',
           approval_limit: 0,
           active: true,
-          createdAt: new Date().toISOString(),
+          createdAt: serverTimestamp(),
         };
-        await setDoc(doc(db, 'users', cred.user.uid), profile);
-        setFirebaseProfile(profile);
+        await setDoc(doc(db, 'users', cred.user.uid), guestPayload);
+        setFirebaseProfile(
+          normalizeUserProfile(
+            { ...guestPayload, createdAt: new Date().toISOString() },
+            cred.user.uid
+          )
+        );
       }
       setDemoPreviewMode(false);
-      showToast('Account created & signed in', 'success');
+      showToast('Account registered. Awaiting administrator approval.', 'info');
     },
     [showToast]
   );
@@ -494,8 +703,14 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     await signOutUser();
     setFirebaseProfile(null);
-    setDemoPreviewMode(true);
-    showToast('Signed out — switched to Demo Preview', 'info');
+    setDemoPreviewMode(false);
+    setLiveUsers([]);
+    setLiveExpenses([]);
+    setLiveAttendance([]);
+    setLiveWages([]);
+    setLiveBills([]);
+    setLiveDieselLogs([]);
+    showToast('Signed out', 'info');
   }, [showToast]);
 
   // --------------------------------------------------------------------------
@@ -1539,12 +1754,15 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     firebaseStatusMessage,
     firebaseConnected,
     firebaseUser,
+    firebaseProfile,
     authReady,
-    isDemoPreviewMode: !usingLiveFirestore,
+    isApprovedUser,
+    isDemoPreviewMode: canUseDemoPreview,
     setDemoPreviewMode,
     demoRole,
     switchDemoRole,
     currentUser,
+    refreshApprovalStatus,
     activeSection,
     setActiveSection,
     users,

@@ -5,7 +5,8 @@ export type UserRole =
   | 'Staff'
   | 'Daily-Wage Worker'
   | 'Accounts'
-  | 'Security Guard';
+  | 'Security Guard'
+  | 'guest';
 
 export type Department =
   | 'Store'
@@ -18,7 +19,7 @@ export type Department =
   | 'Security'
   | 'Executive';
 
-export const ALL_ROLES: UserRole[] = [
+export const ALL_ROLES: Exclude<UserRole, 'guest'>[] = [
   'CEO',
   'Plant Head',
   'Department Manager',
@@ -61,11 +62,107 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   'Admin & Welfare',
 ];
 
+export interface UserPermissions {
+  dashboard: boolean;
+  daily_entry: boolean;
+  labour_logs: boolean;
+  utilities_diesel: boolean;
+  overheads: boolean;
+  reports: boolean;
+}
+
+export const DEFAULT_GUEST_PERMISSIONS: UserPermissions = {
+  dashboard: false,
+  daily_entry: false,
+  labour_logs: false,
+  utilities_diesel: false,
+  overheads: false,
+  reports: false,
+};
+
+export const PERMISSION_LABELS: Array<{
+  key: keyof UserPermissions;
+  label: string;
+}> = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'daily_entry', label: 'Daily Entry / Expenses' },
+  { key: 'labour_logs', label: 'Attendance & Wages' },
+  { key: 'utilities_diesel', label: 'Diesel & Meter Log' },
+  { key: 'overheads', label: 'Operating Bills' },
+  { key: 'reports', label: 'Plant Reports' },
+];
+
+export function getDefaultPermissionsForRole(role: UserRole): UserPermissions {
+  switch (role) {
+    case 'CEO':
+    case 'Plant Head':
+      return {
+        dashboard: true,
+        daily_entry: true,
+        labour_logs: true,
+        utilities_diesel: true,
+        overheads: true,
+        reports: true,
+      };
+    case 'Department Manager':
+      return {
+        dashboard: true,
+        daily_entry: true,
+        labour_logs: true,
+        utilities_diesel: true,
+        overheads: true,
+        reports: false,
+      };
+    case 'Accounts':
+      return {
+        dashboard: true,
+        daily_entry: true,
+        labour_logs: true,
+        utilities_diesel: false,
+        overheads: true,
+        reports: true,
+      };
+    case 'Staff':
+      return {
+        dashboard: true,
+        daily_entry: true,
+        labour_logs: true,
+        utilities_diesel: false,
+        overheads: false,
+        reports: false,
+      };
+    case 'Daily-Wage Worker':
+      return {
+        dashboard: false,
+        daily_entry: false,
+        labour_logs: true,
+        utilities_diesel: false,
+        overheads: false,
+        reports: false,
+      };
+    case 'Security Guard':
+      return {
+        dashboard: false,
+        daily_entry: false,
+        labour_logs: true,
+        utilities_diesel: true,
+        overheads: false,
+        reports: false,
+      };
+    case 'guest':
+    default:
+      return { ...DEFAULT_GUEST_PERMISSIONS };
+  }
+}
+
 export interface UserProfile {
   uid: string;
   name: string;
   email: string;
+  photoURL?: string;
   role: UserRole;
+  approved: boolean;
+  permissions: UserPermissions;
   department: Department;
   site: string;
   approval_limit: number;
