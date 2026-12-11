@@ -1,0 +1,560 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  Database,
+  Plus,
+  RotateCcw,
+  Shield,
+  Users,
+  X,
+} from 'lucide-react';
+import { useFactory } from '../context/FactoryContext';
+import { firebaseConfig } from '../firebaseConfig';
+import {
+  ALL_DEPARTMENTS,
+  ALL_ROLES,
+  type Department,
+  type UserProfile,
+  type UserRole,
+} from '../types';
+import { formatINR, generateDocId } from '../utils/formatters';
+
+export function SettingsModule() {
+  const {
+    currentUser,
+    isFirebaseConfigured,
+    firebaseStatusMessage,
+    firebaseUser,
+    users,
+    config,
+    upsertUserProfile,
+    updateFactoryConfig,
+    seedDatabase,
+    resetDemoLocalState,
+    showToast,
+  } = useFactory();
+
+  const isCEO = currentUser.role === 'CEO';
+  const [seeding, setSeeding] = useState(false);
+
+  // CEO Config state
+  const [deptMgrLimit, setDeptMgrLimit] = useState(
+    String(config.defaultLimits['Department Manager'])
+  );
+  const [plantHeadLimit, setPlantHeadLimit] = useState(
+    String(config.defaultLimits['Plant Head'])
+  );
+  const [newCategory, setNewCategory] = useState('');
+  const [newSite, setNewSite] = useState('');
+
+  // Add/Edit User Modal
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [uName, setUName] = useState('');
+  const [uEmail, setUEmail] = useState('');
+  const [uRole, setURole] = useState<UserRole>('Staff');
+  const [uDept, setUDept] = useState<Department>('Store');
+  const [uSite, setUSite] = useState(config.sites[0]);
+  const [uLimit, setULimit] = useState('0');
+  const [uDailyRate, setUDailyRate] = useState('650');
+
+  const handleSeedClick = async () => {
+    setSeeding(true);
+    try {
+      await seedDatabase();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Seed failed', 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleSaveLimits = async () => {
+    await updateFactoryConfig({
+      ...config,
+      defaultLimits: {
+        ...config.defaultLimits,
+        'Department Manager': Number(deptMgrLimit) || 25000,
+        'Plant Head': Number(plantHeadLimit) || 250000,
+      },
+    });
+  };
+
+  const handleAddCategory = async () => {
+    if (!newCategory.trim()) return;
+    if (config.categories.includes(newCategory.trim())) return;
+    await updateFactoryConfig({
+      ...config,
+      categories: [...config.categories, newCategory.trim()],
+    });
+    setNewCategory('');
+  };
+
+  const handleAddSite = async () => {
+    if (!newSite.trim()) return;
+    if (config.sites.includes(newSite.trim())) return;
+    await updateFactoryConfig({
+      ...config,
+      sites: [...config.sites, newSite.trim()],
+    });
+    setNewSite('');
+  };
+
+  const openUserModal = (existing?: UserProfile) => {
+    if (existing) {
+      setEditingUser(existing);
+      setUName(existing.name);
+      setUEmail(existing.email);
+      setURole(existing.role);
+      setUDept(existing.department);
+      setUSite(existing.site);
+      setULimit(String(existing.approval_limit));
+      setUDailyRate(String(existing.daily_rate ?? 650));
+    } else {
+      setEditingUser(null);
+      setUName('');
+      setUEmail('');
+      setURole('Staff');
+      setUDept('Store');
+      setUSite(config.sites[0]);
+      setULimit('0');
+      setUDailyRate('650');
+    }
+    setUserModalOpen(true);
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uName.trim() || !uEmail.trim()) return;
+    const profile: UserProfile = {
+      uid: editingUser ? editingUser.uid : generateDocId('usr'),
+      name: uName.trim(),
+      email: uEmail.trim(),
+      role: uRole,
+      department: uDept,
+      site: uSite,
+      approval_limit: Number(uLimit) || 0,
+      ...(uRole === 'Daily-Wage Worker'
+        ? { daily_rate: Number(uDailyRate) || 650 }
+        : {}),
+      active: editingUser ? editingUser.active : true,
+      createdAt: editingUser ? editingUser.createdAt : new Date().toISOString(),
+    };
+    await upsertUserProfile(profile);
+    setUserModalOpen(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+          Settings, Firebase Connection & Sample Data
+        </h1>
+        <p className="text-sm text-slate-500 mt-0.5">
+          Firebase project <code className="font-mono">my-factory-e065c</code> configuration, sample data seeding, and CEO RBAC controls
+        </p>
+      </div>
+
+      {/* Firebase Connection & One-Click Sample Data Seeder */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
+            <Shield className="h-4 w-4 text-blue-600" aria-hidden="true" />
+            <span>Firebase Project Connection</span>
+          </div>
+
+          <div className="text-xs space-y-2 text-slate-600">
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span>Project ID</span>
+              <span className="font-mono text-slate-900 font-medium">
+                {firebaseConfig.projectId}
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span>Auth Domain</span>
+              <span className="font-mono text-slate-900">
+                {firebaseConfig.authDomain}
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span>Storage Bucket</span>
+              <span className="font-mono text-slate-900">
+                {firebaseConfig.storageBucket}
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <span>SDK Status</span>
+              <span className="font-medium text-slate-900">
+                {isFirebaseConfigured ? 'Configured' : 'Awaiting apiKey / appId'}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            {firebaseStatusMessage} Paste your web <code className="font-mono">apiKey</code>{' '}
+            and <code className="font-mono">appId</code> in{' '}
+            <code className="font-mono">src/firebaseConfig.ts</code> or set{' '}
+            <code className="font-mono">VITE_FIREBASE_API_KEY</code> and{' '}
+            <code className="font-mono">VITE_FIREBASE_APP_ID</code>. Security rules are
+            defined in <code className="font-mono">firestore.rules</code>.
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 flex flex-col justify-between">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
+              <Database className="h-4 w-4 text-blue-600" aria-hidden="true" />
+              <span>One-Click Sample Data Seeder</span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Populate realistic Indian factory test records across Store, Quality,
+              PE/ME, Accounts, Daily-Wage Workers, Operating Bills, and Security Guard
+              diesel/meter logs. When signed into Firebase, this writes directly to your{' '}
+              <code className="font-mono">my-factory-e065c</code> Firestore database.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedClick}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {seeding
+                  ? 'Seeding Database...'
+                  : isFirebaseConfigured && firebaseUser
+                  ? 'Seed Sample Data to Firestore'
+                  : 'Seed Sample Data'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={resetDemoLocalState}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Reset Demo State</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* CEO RBAC & System Administration */}
+      {isCEO ? (
+        <div className="space-y-5">
+          {/* Users & Approval Limits Table */}
+          <div className="bg-white border border-slate-200 rounded-lg">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    User Directory & Approval Limits (CEO Control)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Assign roles, departments, sites, INR approval thresholds, and daily wage rates
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openUserModal()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add User Profile</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Name · Email</th>
+                    <th className="py-2.5 px-4">Role</th>
+                    <th className="py-2.5 px-4">Department · Site</th>
+                    <th className="py-2.5 px-4 text-right">Approval Limit</th>
+                    <th className="py-2.5 px-4 text-right">Daily Rate</th>
+                    <th className="py-2.5 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {users.map((u) => (
+                    <tr key={u.uid} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-medium text-slate-900">{u.name}</div>
+                        <div className="text-xs text-slate-500">{u.email}</div>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium text-slate-800 whitespace-nowrap">
+                        {u.role}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {u.department} · {u.site}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-xs text-slate-900 whitespace-nowrap">
+                        {u.approval_limit > 0 ? formatINR(u.approval_limit) : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-xs text-slate-700 whitespace-nowrap">
+                        {u.daily_rate ? `${formatINR(u.daily_rate)}/d` : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openUserModal(u)}
+                          className="text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+                        >
+                          Edit Role / Limit
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Thresholds, Categories & Sites */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Routing Thresholds (INR)
+              </h3>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Department Manager Auto-Escalation Limit (INR)
+                  </label>
+                  <input
+                    type="number"
+                    value={deptMgrLimit}
+                    onChange={(e) => setDeptMgrLimit(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Plant Head Approval Limit (INR)
+                  </label>
+                  <input
+                    type="number"
+                    value={plantHeadLimit}
+                    onChange={(e) => setPlantHeadLimit(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono-tabular"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveLimits}
+                  className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  Save Thresholds
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Expense Categories & Plant Sites
+              </h3>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Add Expense Category ({config.categories.length} active)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value)}
+                      placeholder="e.g., CNC Coolant & Oils"
+                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCategory}
+                      className="px-3 py-2 text-xs font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Add Plant Site ({config.sites.length} active)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newSite}
+                      onChange={(e) => setNewSite(e.target.value)}
+                      placeholder="e.g., Plant 3 - Ranjangaon"
+                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddSite}
+                      className="px-3 py-2 text-xs font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-lg p-5 text-xs text-slate-600">
+          Company-wide user provisioning, category definitions, and approval limits are
+          restricted to the <strong>CEO</strong> role. Use the Demo Role Switcher above
+          to preview CEO controls.
+        </div>
+      )}
+
+      {/* User Edit Modal */}
+      {userModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-md p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                {editingUser ? 'Edit User Profile' : 'Add Factory User'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUserModalOpen(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveUser} className="pt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={uName}
+                  onChange={(e) => setUName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={uEmail}
+                  onChange={(e) => setUEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Role
+                  </label>
+                  <select
+                    value={uRole}
+                    onChange={(e) => setURole(e.target.value as UserRole)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    {ALL_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Department
+                  </label>
+                  <select
+                    value={uDept}
+                    onChange={(e) => setUDept(e.target.value as Department)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    {ALL_DEPARTMENTS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Site
+                  </label>
+                  <select
+                    value={uSite}
+                    onChange={(e) => setUSite(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    {config.sites.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Approval Limit (INR)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={uLimit}
+                    onChange={(e) => setULimit(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono-tabular"
+                  />
+                </div>
+              </div>
+              {uRole === 'Daily-Wage Worker' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Agreed Daily Rate (INR)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={uDailyRate}
+                    onChange={(e) => setUDailyRate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono-tabular"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setUserModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium border border-slate-300 rounded-md text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 text-xs font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 cursor-pointer"
+                >
+                  Save Profile
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,294 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Factory employee, manager, or executive user profile with RBAC role and approval limits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "CEO",
+            "Plant Head",
+            "Department Manager",
+            "Staff",
+            "Daily-Wage Worker",
+            "Accounts",
+            "Security Guard"
+          ]
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "Store",
+            "Quality",
+            "PE/ME",
+            "PPC",
+            "Customer Coordination",
+            "Accounts",
+            "Consultation",
+            "Security",
+            "Executive"
+          ]
+        },
+        "site": { "type": "string", "maxLength": 80 },
+        "approval_limit": { "type": "number" },
+        "daily_rate": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "name", "email", "role", "department", "site", "approval_limit", "active", "createdAt"]
+    },
+    "FactoryConfig": {
+      "title": "FactoryConfig",
+      "description": "Company-wide departments, expense categories, sites, and default approval thresholds managed by CEO.",
+      "type": "object",
+      "properties": {
+        "departments": { "type": "array" },
+        "categories": { "type": "array" },
+        "sites": { "type": "array" },
+        "defaultLimits": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["departments", "categories", "sites", "defaultLimits", "updatedAt"]
+    },
+    "ExpenseRequest": {
+      "title": "ExpenseRequest",
+      "description": "Factory expense claim with multi-stage approval routing, Accounts verification, and audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "submitterId": { "type": "string", "maxLength": 128 },
+        "submitterName": { "type": "string", "maxLength": 120 },
+        "submitterEmail": { "type": "string", "maxLength": 160 },
+        "submitterRole": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 60 },
+        "site": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 600 },
+        "estimatedAmount": { "type": "number" },
+        "actualAmount": { "type": "number" },
+        "costCentre": { "type": "string", "maxLength": 80 },
+        "receiptUrl": { "type": "string", "maxLength": 1000 },
+        "receiptFileName": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Submitted", "Returned", "Rejected", "Approved", "Verified", "Paid", "Closed"]
+        },
+        "routedToRole": {
+          "type": "string",
+          "enum": ["Department Manager", "Plant Head", "CEO", "Accounts", "None"]
+        },
+        "routedToDepartment": { "type": "string", "maxLength": 60 },
+        "returnReason": { "type": "string", "maxLength": 400 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "approvedById": { "type": "string", "maxLength": 128 },
+        "approvedByName": { "type": "string", "maxLength": 120 },
+        "verifiedById": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "paidById": { "type": "string", "maxLength": 128 },
+        "paidByName": { "type": "string", "maxLength": 120 },
+        "auditTrail": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "submitterId",
+        "submitterName",
+        "submitterEmail",
+        "submitterRole",
+        "department",
+        "site",
+        "category",
+        "description",
+        "estimatedAmount",
+        "costCentre",
+        "status",
+        "routedToRole",
+        "routedToDepartment",
+        "auditTrail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Shift clock-in/clock-out attendance log with supervisor correction workflow.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 60 },
+        "site": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 16 },
+        "clockIn": { "type": "string", "maxLength": 64 },
+        "clockOut": { "type": "string", "maxLength": 64 },
+        "hoursWorked": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["Clocked In", "Completed", "Correction Pending", "Corrected"]
+        },
+        "correctionRequest": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "userName", "role", "department", "site", "date", "clockIn", "status", "createdAt", "updatedAt"]
+    },
+    "WagePayout": {
+      "title": "WagePayout",
+      "description": "Daily-wage worker payable days confirmation and payout ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "workerName": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 60 },
+        "site": { "type": "string", "maxLength": 80 },
+        "periodLabel": { "type": "string", "maxLength": 80 },
+        "periodStart": { "type": "string", "maxLength": 16 },
+        "periodEnd": { "type": "string", "maxLength": 16 },
+        "dailyRate": { "type": "number" },
+        "confirmedDays": { "type": "number" },
+        "amountOwed": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Confirmation", "Confirmed", "Paid"]
+        },
+        "confirmedById": { "type": "string", "maxLength": 128 },
+        "confirmedByName": { "type": "string", "maxLength": 120 },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "paymentRef": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "workerId",
+        "workerName",
+        "department",
+        "site",
+        "periodLabel",
+        "periodStart",
+        "periodEnd",
+        "dailyRate",
+        "confirmedDays",
+        "amountOwed",
+        "amountPaid",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OperatingBill": {
+      "title": "OperatingBill",
+      "description": "Site-level electricity, generator, and utility bill with due tracking and invoice URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "site": { "type": "string", "maxLength": 80 },
+        "billType": {
+          "type": "string",
+          "enum": ["Electricity", "Generator / DG", "Water & Utility"]
+        },
+        "providerName": { "type": "string", "maxLength": 120 },
+        "billingPeriod": { "type": "string", "maxLength": 60 },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 16 },
+        "status": {
+          "type": "string",
+          "enum": ["Due", "Overdue", "Paid"]
+        },
+        "invoiceUrl": { "type": "string", "maxLength": 1000 },
+        "invoiceFileName": { "type": "string", "maxLength": 200 },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "paymentRef": { "type": "string", "maxLength": 120 },
+        "createdById": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "site", "billType", "providerName", "billingPeriod", "amount", "dueDate", "status", "createdById", "createdAt", "updatedAt"]
+    },
+    "DieselMeterLog": {
+      "title": "DieselMeterLog",
+      "description": "Immutable daily security guard electricity meter and diesel stock reconciliation log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "site": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 16 },
+        "guardId": { "type": "string", "maxLength": 128 },
+        "guardName": { "type": "string", "maxLength": 120 },
+        "electricityMeterReading": { "type": "number" },
+        "openingDieselStock": { "type": "number" },
+        "litresReceived": { "type": "number" },
+        "litresDispensed": { "type": "number" },
+        "expectedClosingStock": { "type": "number" },
+        "physicalClosingStock": { "type": "number" },
+        "discrepancyLitres": { "type": "number" },
+        "hasDiscrepancy": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "managerAcknowledged": { "type": "boolean" },
+        "managerNote": { "type": "string", "maxLength": 400 },
+        "acknowledgedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "site",
+        "date",
+        "guardId",
+        "guardName",
+        "electricityMeterReading",
+        "openingDieselStock",
+        "litresReceived",
+        "litresDispensed",
+        "expectedClosingStock",
+        "physicalClosingStock",
+        "discrepancyLitres",
+        "hasDiscrepancy",
+        "managerAcknowledged",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "RBAC user profiles with role, department, site, and INR approval limits."
+    },
+    "/factory_config/{configId}": {
+      "schema": { "$ref": "#/entities/FactoryConfig" },
+      "description": "Company-wide departments, categories, sites, and default approval limits."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRequest" },
+      "description": "Expense requests routed by department and INR approval limits."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Shift attendance clock-in/out logs and supervisor corrections."
+    },
+    "/wage_payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/WagePayout" },
+      "description": "Daily-wage payable days and payout tracking records."
+    },
+    "/operating_bills/{billId}": {
+      "schema": { "$ref": "#/entities/OperatingBill" },
+      "description": "Site-level electricity and generator bills."
+    },
+    "/diesel_meter_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DieselMeterLog" },
+      "description": "Daily site electricity meter and diesel stock reconciliation logs."
+    }
+  }
+}

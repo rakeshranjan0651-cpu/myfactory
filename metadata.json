@@ -1,0 +1,8 @@
+{
+  "name": "ForgeOps Factory Management",
+  "description": "Responsive full-stack Factory Management System for expense approvals, attendance, daily wages, operating bills, and security diesel/meter reconciliation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

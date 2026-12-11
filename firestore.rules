@@ -1,0 +1,468 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Global Helpers
+    // ------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function currentUserData() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function currentRole() {
+      return currentUserData().role;
+    }
+
+    function currentDept() {
+      return currentUserData().department;
+    }
+
+    function currentSite() {
+      return currentUserData().site;
+    }
+
+    function currentApprovalLimit() {
+      return currentUserData().approval_limit;
+    }
+
+    function isCEO() {
+      return hasUserProfile() && currentRole() == 'CEO' && currentUserData().active == true;
+    }
+
+    function isPlantHead() {
+      return hasUserProfile() && currentRole() == 'Plant Head' && currentUserData().active == true;
+    }
+
+    function isDeptManager() {
+      return hasUserProfile() && currentRole() == 'Department Manager' && currentUserData().active == true;
+    }
+
+    function isAccounts() {
+      return hasUserProfile() && currentRole() == 'Accounts' && currentUserData().active == true;
+    }
+
+    function isSecurityGuard() {
+      return hasUserProfile() && currentRole() == 'Security Guard' && currentUserData().active == true;
+    }
+
+    function isSupervisor() {
+      return isCEO() || isPlantHead() || isDeptManager();
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Helpers
+    // ------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'department', 'site', 'approval_limit', 'active', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'department', 'site', 'approval_limit', 'daily_rate', 'active', 'createdAt'])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 160
+        && data.role in ['CEO', 'Plant Head', 'Department Manager', 'Staff', 'Daily-Wage Worker', 'Accounts', 'Security Guard']
+        && data.department in ['Store', 'Quality', 'PE/ME', 'PPC', 'Customer Coordination', 'Accounts', 'Consultation', 'Security', 'Executive']
+        && data.site is string && data.site.size() > 0 && data.site.size() <= 80
+        && data.approval_limit is number && data.approval_limit >= 0
+        && (!('daily_rate' in data) || (data.daily_rate is number && data.daily_rate >= 0))
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'id', 'submitterId', 'submitterName', 'submitterEmail', 'submitterRole',
+          'department', 'site', 'category', 'description', 'estimatedAmount',
+          'costCentre', 'status', 'routedToRole', 'routedToDepartment',
+          'auditTrail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'submitterId', 'submitterName', 'submitterEmail', 'submitterRole',
+          'department', 'site', 'category', 'description', 'estimatedAmount',
+          'actualAmount', 'costCentre', 'receiptUrl', 'receiptFileName',
+          'status', 'routedToRole', 'routedToDepartment', 'returnReason',
+          'rejectionReason', 'paymentReference', 'approvedById', 'approvedByName',
+          'verifiedById', 'verifiedByName', 'paidById', 'paidByName',
+          'auditTrail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.submitterId)
+        && data.submitterName is string && data.submitterName.size() <= 120
+        && data.submitterEmail is string && data.submitterEmail.size() <= 160
+        && data.department is string && data.department.size() <= 60
+        && data.site is string && data.site.size() <= 80
+        && data.category is string && data.category.size() <= 80
+        && data.description is string && data.description.size() > 0 && data.description.size() <= 600
+        && data.estimatedAmount is number && data.estimatedAmount > 0
+        && (!('actualAmount' in data) || data.actualAmount == null || (data.actualAmount is number && data.actualAmount >= 0))
+        && data.costCentre is string && data.costCentre.size() > 0 && data.costCentre.size() <= 80
+        && data.status in ['Draft', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Verified', 'Paid', 'Closed']
+        && data.routedToRole in ['Department Manager', 'Plant Head', 'CEO', 'Accounts', 'None']
+        && data.routedToDepartment is string && data.routedToDepartment.size() <= 60
+        && data.auditTrail is list && data.auditTrail.size() <= 30
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'role', 'department', 'site', 'date', 'clockIn', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userName', 'role', 'department', 'site', 'date', 'clockIn', 'clockOut', 'hoursWorked', 'status', 'correctionRequest', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() <= 120
+        && data.department is string && data.department.size() <= 60
+        && data.site is string && data.site.size() <= 80
+        && data.date is string && data.date.size() <= 16
+        && data.clockIn is string && data.clockIn.size() <= 64
+        && (!('clockOut' in data) || data.clockOut == null || (data.clockOut is string && data.clockOut.size() <= 64))
+        && data.status in ['Clocked In', 'Completed', 'Correction Pending', 'Corrected']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidWagePayout(data) {
+      return data.keys().hasAll([
+          'id', 'workerId', 'workerName', 'department', 'site', 'periodLabel',
+          'periodStart', 'periodEnd', 'dailyRate', 'confirmedDays',
+          'amountOwed', 'amountPaid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'workerId', 'workerName', 'department', 'site', 'periodLabel',
+          'periodStart', 'periodEnd', 'dailyRate', 'confirmedDays',
+          'amountOwed', 'amountPaid', 'status', 'confirmedById', 'confirmedByName',
+          'paidAt', 'paymentRef', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() <= 120
+        && data.dailyRate is number && data.dailyRate >= 0
+        && data.confirmedDays is number && data.confirmedDays >= 0
+        && data.amountOwed is number && data.amountOwed >= (data.confirmedDays * data.dailyRate) - 1 && data.amountOwed <= (data.confirmedDays * data.dailyRate) + 1
+        && data.amountPaid is number && data.amountPaid >= 0
+        && data.status in ['Pending Confirmation', 'Confirmed', 'Paid']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidOperatingBill(data) {
+      return data.keys().hasAll(['id', 'site', 'billType', 'providerName', 'billingPeriod', 'amount', 'dueDate', 'status', 'createdById', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'site', 'billType', 'providerName', 'billingPeriod', 'amount', 'dueDate', 'status', 'invoiceUrl', 'invoiceFileName', 'paidAt', 'paymentRef', 'createdById', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.site is string && data.site.size() <= 80
+        && data.billType in ['Electricity', 'Generator / DG', 'Water & Utility']
+        && data.providerName is string && data.providerName.size() <= 120
+        && data.billingPeriod is string && data.billingPeriod.size() <= 60
+        && data.amount is number && data.amount > 0
+        && data.dueDate is string && data.dueDate.size() <= 16
+        && data.status in ['Due', 'Overdue', 'Paid']
+        && isValidId(data.createdById)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidDieselMeterLog(data) {
+      return data.keys().hasAll([
+          'id', 'site', 'date', 'guardId', 'guardName',
+          'electricityMeterReading', 'openingDieselStock', 'litresReceived',
+          'litresDispensed', 'expectedClosingStock', 'physicalClosingStock',
+          'discrepancyLitres', 'hasDiscrepancy', 'managerAcknowledged',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'site', 'date', 'guardId', 'guardName',
+          'electricityMeterReading', 'openingDieselStock', 'litresReceived',
+          'litresDispensed', 'expectedClosingStock', 'physicalClosingStock',
+          'discrepancyLitres', 'hasDiscrepancy', 'notes',
+          'managerAcknowledged', 'managerNote', 'acknowledgedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.site is string && data.site.size() <= 80
+        && data.date is string && data.date.size() <= 16
+        && isValidId(data.guardId)
+        && data.guardName is string && data.guardName.size() <= 120
+        && data.electricityMeterReading is number && data.electricityMeterReading >= 0
+        && data.openingDieselStock is number && data.openingDieselStock >= 0
+        && data.litresReceived is number && data.litresReceived >= 0
+        && data.litresDispensed is number && data.litresDispensed >= 0
+        && data.expectedClosingStock is number
+        && data.physicalClosingStock is number && data.physicalClosingStock >= 0
+        && data.discrepancyLitres is number
+        && data.hasDiscrepancy is bool
+        && data.managerAcknowledged is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // ------------------------------------------------------------------------
+    // /users/{userId}
+    // ------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId || isCEO() || isPlantHead() || isAccounts() ||
+        (isDeptManager() && resource.data.department == currentDept())
+      );
+
+      allow list: if isSignedIn() && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        (isDeptManager() && resource.data.department == currentDept()) ||
+        resource.data.uid == request.auth.uid
+      );
+
+      // Only CEO can create arbitrary user profiles; a newly authenticated user may bootstrap own Staff profile with 0 limit
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isCEO() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().role == 'Staff' &&
+          incoming().approval_limit == 0
+        )
+      );
+
+      // Only CEO can change role, department, site, approval_limit, active, or daily_rate
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isCEO() ||
+        (
+          request.auth.uid == userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name']) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().approval_limit == existing().approval_limit
+        )
+      );
+
+      allow delete: if isCEO() && isValidId(userId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /factory_config/{configId}
+    // ------------------------------------------------------------------------
+    match /factory_config/{configId} {
+      allow read: if hasUserProfile();
+      allow create, update, delete: if isCEO() && isValidId(configId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /expenses/{expenseId}
+    // HARD RULE: Never allow submitter to approve, return, or reject own request
+    // ------------------------------------------------------------------------
+    match /expenses/{expenseId} {
+      allow get: if hasUserProfile() && isValidId(expenseId) && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        existing().submitterId == request.auth.uid ||
+        (isDeptManager() && existing().department == currentDept())
+      );
+
+      allow list: if hasUserProfile() && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        resource.data.submitterId == request.auth.uid ||
+        (isDeptManager() && resource.data.department == currentDept())
+      );
+
+      allow create: if hasUserProfile() && isValidId(expenseId) && isValidExpense(incoming())
+        && incoming().submitterId == request.auth.uid
+        && incoming().status in ['Draft', 'Submitted']
+        && incoming().actualAmount == null
+        && incoming().approvedById == null;
+
+      allow update: if hasUserProfile() && isValidId(expenseId) && isValidExpense(incoming())
+        // Terminal states cannot be modified
+        && !(existing().status in ['Rejected', 'Closed'])
+        // Immutable submitter ownership
+        && incoming().submitterId == existing().submitterId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // 1. Submitter edits Draft or Returned expense (cannot self-approve!)
+          (
+            existing().submitterId == request.auth.uid &&
+            existing().status in ['Draft', 'Returned'] &&
+            incoming().status in ['Draft', 'Submitted'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'category', 'description', 'estimatedAmount', 'costCentre',
+              'receiptUrl', 'receiptFileName', 'status', 'routedToRole',
+              'routedToDepartment', 'returnReason', 'auditTrail', 'updatedAt'
+            ])
+          )
+          ||
+          // 2. Approver (CEO / Plant Head / Dept Manager) acts on Submitted expense
+          // HARD RULE ENFORCEMENT: existing().submitterId != request.auth.uid
+          (
+            existing().submitterId != request.auth.uid &&
+            existing().status == 'Submitted' &&
+            incoming().status in ['Approved', 'Returned', 'Rejected', 'Submitted'] &&
+            (
+              (isCEO() && existing().routedToRole in ['CEO', 'Plant Head', 'Department Manager']) ||
+              (isPlantHead() && existing().routedToRole == 'Plant Head' && existing().estimatedAmount <= currentApprovalLimit()) ||
+              (isDeptManager() && existing().routedToRole == 'Department Manager' && existing().department == currentDept() && (incoming().status != 'Approved' || existing().estimatedAmount <= currentApprovalLimit()))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'routedToRole', 'routedToDepartment', 'returnReason',
+              'rejectionReason', 'approvedById', 'approvedByName', 'auditTrail', 'updatedAt'
+            ])
+          )
+          ||
+          // 3. Accounts / Verifier (also blocked from verifying/paying own expense)
+          (
+            isAccounts() &&
+            existing().submitterId != request.auth.uid &&
+            (
+              (existing().status == 'Approved' && incoming().status == 'Verified' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualAmount', 'verifiedById', 'verifiedByName', 'auditTrail', 'updatedAt'])) ||
+              (existing().status == 'Verified' && incoming().status == 'Paid' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentReference', 'paidById', 'paidByName', 'auditTrail', 'updatedAt'])) ||
+              (existing().status == 'Paid' && incoming().status == 'Closed' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'routedToRole', 'auditTrail', 'updatedAt']))
+            )
+          )
+        );
+
+      allow delete: if isCEO() && isValidId(expenseId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /attendance/{recordId}
+    // ------------------------------------------------------------------------
+    match /attendance/{recordId} {
+      allow get: if hasUserProfile() && isValidId(recordId) && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        existing().userId == request.auth.uid ||
+        (isDeptManager() && existing().department == currentDept())
+      );
+
+      allow list: if hasUserProfile() && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        resource.data.userId == request.auth.uid ||
+        (isDeptManager() && resource.data.department == currentDept())
+      );
+
+      allow create: if hasUserProfile() && isValidId(recordId) && isValidAttendance(incoming())
+        && (incoming().userId == request.auth.uid || isSupervisor());
+
+      allow update: if hasUserProfile() && isValidId(recordId) && isValidAttendance(incoming())
+        && incoming().userId == existing().userId
+        && (
+          // Worker/Staff clocks out or requests correction on own record
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['clockOut', 'hoursWorked', 'status', 'correctionRequest', 'updatedAt'])
+          )
+          ||
+          // Supervisor approves/applies attendance correction
+          (
+            isSupervisor() &&
+            (isCEO() || isPlantHead() || existing().department == currentDept()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['clockIn', 'clockOut', 'hoursWorked', 'status', 'correctionRequest', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isCEO() && isValidId(recordId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /wage_payouts/{payoutId}
+    // ------------------------------------------------------------------------
+    match /wage_payouts/{payoutId} {
+      allow get: if hasUserProfile() && isValidId(payoutId) && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        existing().workerId == request.auth.uid ||
+        (isDeptManager() && existing().department == currentDept())
+      );
+
+      allow list: if hasUserProfile() && (
+        isCEO() || isPlantHead() || isAccounts() ||
+        resource.data.workerId == request.auth.uid ||
+        (isDeptManager() && resource.data.department == currentDept())
+      );
+
+      allow create: if hasUserProfile() && isValidId(payoutId) && isValidWagePayout(incoming())
+        && (isSupervisor() || isAccounts());
+
+      allow update: if hasUserProfile() && isValidId(payoutId) && isValidWagePayout(incoming()) && (
+        (isSupervisor() && incoming().diff(existing()).affectedKeys().hasOnly(['confirmedDays', 'amountOwed', 'status', 'confirmedById', 'confirmedByName', 'updatedAt'])) ||
+        ((isAccounts() || isCEO()) && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'status', 'paidAt', 'paymentRef', 'updatedAt']))
+      );
+
+      allow delete: if isCEO() && isValidId(payoutId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /operating_bills/{billId}
+    // ------------------------------------------------------------------------
+    match /operating_bills/{billId} {
+      allow read: if hasUserProfile() && (isCEO() || isPlantHead() || isAccounts() || isDeptManager());
+
+      allow create: if hasUserProfile() && isValidId(billId) && isValidOperatingBill(incoming())
+        && incoming().createdById == request.auth.uid
+        && (isCEO() || isPlantHead() || isAccounts());
+
+      allow update: if hasUserProfile() && isValidId(billId) && isValidOperatingBill(incoming())
+        && (isCEO() || isPlantHead() || isAccounts())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'paymentRef', 'invoiceUrl', 'invoiceFileName', 'updatedAt']);
+
+      allow delete: if isCEO() && isValidId(billId);
+    }
+
+    // ------------------------------------------------------------------------
+    // /diesel_meter_logs/{logId}
+    // Original meter & diesel stock readings are IMMUTABLE once logged.
+    // ------------------------------------------------------------------------
+    match /diesel_meter_logs/{logId} {
+      allow get: if hasUserProfile() && isValidId(logId) && (
+        isCEO() || isPlantHead() || isAccounts() || isDeptManager() ||
+        (isSecurityGuard() && existing().site == currentSite())
+      );
+
+      allow list: if hasUserProfile() && (
+        isCEO() || isPlantHead() || isAccounts() || isDeptManager() ||
+        (isSecurityGuard() && resource.data.site == currentSite())
+      );
+
+      allow create: if hasUserProfile() && isValidId(logId) && isValidDieselMeterLog(incoming())
+        && incoming().guardId == request.auth.uid
+        && (isSecurityGuard() || isSupervisor())
+        && (!isSecurityGuard() || incoming().site == currentSite());
+
+      // Managers can ONLY acknowledge discrepancies and append a managerNote; original readings are immutable
+      allow update: if hasUserProfile() && isValidId(logId) && isValidDieselMeterLog(incoming())
+        && isSupervisor()
+        && incoming().electricityMeterReading == existing().electricityMeterReading
+        && incoming().openingDieselStock == existing().openingDieselStock
+        && incoming().litresReceived == existing().litresReceived
+        && incoming().litresDispensed == existing().litresDispensed
+        && incoming().expectedClosingStock == existing().expectedClosingStock
+        && incoming().physicalClosingStock == existing().physicalClosingStock
+        && incoming().discrepancyLitres == existing().discrepancyLitres
+        && incoming().diff(existing()).affectedKeys().hasOnly(['managerAcknowledged', 'managerNote', 'acknowledgedByName', 'updatedAt']);
+
+      allow delete: if isCEO() && isValidId(logId);
+    }
+  }
+}
