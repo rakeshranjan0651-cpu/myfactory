@@ -322,6 +322,24 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
 
     const unsubs: Array<() => void> = [];
 
+    const onListenerError = (path: string, op: OperationType) => (err: unknown) => {
+      setLoadingData(false);
+      try {
+        handleFirestoreError(err, op, path);
+      } catch (wrapped) {
+        const msg = wrapped instanceof Error ? wrapped.message : String(wrapped);
+        setFirebaseStatusMessage(
+          `Firestore access error on ${path}. Deploy firestore.rules to my-factory-e065c or use Demo Role Switcher.`
+        );
+        console.warn('Firestore listener fallback:', msg);
+        setDemoPreviewMode(true);
+        showToast(
+          'Firestore rules denied read — switched to Demo Preview. Deploy firestore.rules to my-factory-e065c.',
+          'error'
+        );
+      }
+    };
+
     unsubs.push(
       onSnapshot(
         query(collection(db, 'users'), limit(100)),
@@ -329,10 +347,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
           setLiveUsers(snap.docs.map((d) => d.data() as UserProfile));
           setLoadingData(false);
         },
-        (err) => {
-          setLoadingData(false);
-          handleFirestoreError(err, OperationType.LIST, 'users');
-        }
+        onListenerError('users', OperationType.LIST)
       )
     );
 
@@ -344,7 +359,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
             setLiveConfig(snap.data() as FactoryConfig);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'factory_config/default')
+        onListenerError('factory_config/default', OperationType.GET)
       )
     );
 
@@ -353,8 +368,9 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         query(collection(db, 'expenses'), orderBy('updatedAt', 'desc'), limit(100)),
         (snap) => {
           setLiveExpenses(snap.docs.map((d) => d.data() as ExpenseRequest));
+          setLoadingData(false);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'expenses')
+        onListenerError('expenses', OperationType.LIST)
       )
     );
 
@@ -364,7 +380,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setLiveAttendance(snap.docs.map((d) => d.data() as AttendanceRecord));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
+        onListenerError('attendance', OperationType.LIST)
       )
     );
 
@@ -374,7 +390,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setLiveWages(snap.docs.map((d) => d.data() as WagePayout));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'wage_payouts')
+        onListenerError('wage_payouts', OperationType.LIST)
       )
     );
 
@@ -384,7 +400,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setLiveBills(snap.docs.map((d) => d.data() as OperatingBill));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'operating_bills')
+        onListenerError('operating_bills', OperationType.LIST)
       )
     );
 
@@ -394,14 +410,14 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setLiveDieselLogs(snap.docs.map((d) => d.data() as DieselMeterLog));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'diesel_meter_logs')
+        onListenerError('diesel_meter_logs', OperationType.LIST)
       )
     );
 
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [usingLiveFirestore, firebaseUser]);
+  }, [usingLiveFirestore, firebaseUser, showToast]);
 
   const users = usingLiveFirestore && liveUsers.length > 0 ? liveUsers : demoState.users;
   const config = usingLiveFirestore ? liveConfig : demoState.config;
