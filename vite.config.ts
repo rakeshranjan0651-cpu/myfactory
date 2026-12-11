@@ -1,3 +1,4 @@
+cat << 'EOF' > vite.config.ts
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -43,3 +44,4 @@ export default defineConfig(() => {
     },
   };
 });
+EOF
