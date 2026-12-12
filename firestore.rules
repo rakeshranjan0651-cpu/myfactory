@@ -320,10 +320,16 @@ service cloud.firestore {
       );
 
       allow create: if isApprovedUser() && isValidId(expenseId) && isValidExpense(incoming())
-        && incoming().submitterId == request.auth.uid
-        && incoming().status in ['Draft', 'Submitted']
-        && incoming().actualAmount == null
-        && incoming().approvedById == null;
+        && (incoming().approvedById == null || incoming().approvedById != incoming().submitterId)
+        && (
+          isCEO() ||
+          (
+            incoming().submitterId == request.auth.uid
+            && incoming().status in ['Draft', 'Submitted']
+            && incoming().actualAmount == null
+            && incoming().approvedById == null
+          )
+        );
 
       allow update: if isApprovedUser() && isValidId(expenseId) && isValidExpense(incoming())
         // Terminal states cannot be modified
@@ -452,8 +458,13 @@ service cloud.firestore {
       allow read: if isApprovedUser() && (isCEO() || isPlantHead() || isAccounts() || isDeptManager());
 
       allow create: if isApprovedUser() && isValidId(billId) && isValidOperatingBill(incoming())
-        && incoming().createdById == request.auth.uid
-        && (isCEO() || isPlantHead() || isAccounts());
+        && (
+          isCEO() ||
+          (
+            incoming().createdById == request.auth.uid
+            && (isPlantHead() || isAccounts())
+          )
+        );
 
       allow update: if isApprovedUser() && isValidId(billId) && isValidOperatingBill(incoming())
         && (isCEO() || isPlantHead() || isAccounts())
@@ -478,9 +489,14 @@ service cloud.firestore {
       );
 
       allow create: if isApprovedUser() && isValidId(logId) && isValidDieselMeterLog(incoming())
-        && incoming().guardId == request.auth.uid
-        && (isSecurityGuard() || isSupervisor())
-        && (!isSecurityGuard() || incoming().site == currentSite());
+        && (
+          isCEO() ||
+          (
+            incoming().guardId == request.auth.uid
+            && (isSecurityGuard() || isSupervisor())
+            && (!isSecurityGuard() || incoming().site == currentSite())
+          )
+        );
 
       // Managers can ONLY acknowledge discrepancies and append a managerNote; original readings are immutable
       allow update: if isApprovedUser() && isValidId(logId) && isValidDieselMeterLog(incoming())

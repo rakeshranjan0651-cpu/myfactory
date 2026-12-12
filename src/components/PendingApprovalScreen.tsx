@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Clock,
   Copy,
@@ -14,6 +15,7 @@ export function PendingApprovalScreen() {
   const {
     firebaseUser,
     firebaseProfile,
+    profileSyncError,
     refreshApprovalStatus,
     logout,
   } = useFactory();
@@ -30,12 +32,13 @@ export function PendingApprovalScreen() {
   const role = firebaseProfile?.role || 'guest';
   const approved = firebaseProfile?.approved === true;
 
-  const initials = displayName
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() || '')
-    .join('') || 'NU';
+  const initials =
+    displayName
+      .split(' ')
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() || '')
+      .join('') || 'NU';
 
   const handleRefresh = async () => {
     setChecking(true);
@@ -86,6 +89,24 @@ export function PendingApprovalScreen() {
 
       <main className="max-w-lg w-full mx-auto my-8">
         <div className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8 shadow-xs space-y-6">
+          {profileSyncError && (
+            <div className="flex items-start gap-3 p-3.5 rounded-md bg-red-50 border border-red-200 text-red-900">
+              <AlertTriangle className="h-5 w-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="text-xs space-y-1">
+                <div className="font-semibold text-red-950">
+                  Firestore Profile Write Blocked
+                </div>
+                <p className="text-red-800 leading-relaxed">
+                  Your login succeeded, but Firestore rejected writing{' '}
+                  <code className="font-mono">users/{uid}</code> ({profileSyncError}).
+                  Publish the updated <code className="font-mono">firestore.rules</code>{' '}
+                  in Firebase Console → Firestore Database → Rules, then click{' '}
+                  <strong>Check Approval Status</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Status Banner */}
           <div className="flex items-start gap-3 p-3.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900">
             <Clock className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
@@ -184,14 +205,15 @@ export function PendingApprovalScreen() {
             <ShieldAlert className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="leading-relaxed">
               <strong className="text-slate-700 font-medium">
-                Setting up the first CEO admin?
+                Database empty in Firebase Console?
               </strong>{' '}
-              In Firebase Console (<code className="font-mono">my-factory-e065c</code>) →
-              Firestore → <code className="font-mono">users/{uid || '<uid>'}</code>, set{' '}
+              Publish <code className="font-mono">firestore.rules</code> under{' '}
+              <strong>Firestore → Rules</strong> first so the app can create{' '}
+              <code className="font-mono">users/{uid || '<uid>'}</code>, then promote{' '}
               <code className="font-mono">role: "CEO"</code>,{' '}
               <code className="font-mono">approved: true</code>, and all{' '}
-              <code className="font-mono">permissions.*</code> booleans to{' '}
-              <code className="font-mono">true</code>, then click Check Approval Status.
+              <code className="font-mono">permissions.*: true</code>. Once inside as CEO,
+              open <strong>Settings & Approvals → Seed Sample Data to Firestore</strong>.
             </div>
           </div>
         </div>

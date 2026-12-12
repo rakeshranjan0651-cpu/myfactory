@@ -172,6 +172,7 @@ interface FactoryContextValue {
   firebaseProfile: UserProfile | null;
   authReady: boolean;
   isApprovedUser: boolean;
+  profileSyncError: string | null;
   isDemoPreviewMode: boolean;
   setDemoPreviewMode: (enabled: boolean) => void;
   demoRole: UserRole;
@@ -292,6 +293,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured);
   const [firebaseProfile, setFirebaseProfile] = useState<UserProfile | null>(null);
+  const [profileSyncError, setProfileSyncError] = useState<string | null>(null);
   const [firebaseConnected, setFirebaseConnected] = useState<boolean>(false);
   const [firebaseStatusMessage, setFirebaseStatusMessage] = useState<string>(
     isFirebaseConfigured
@@ -395,11 +397,13 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
 
       setAuthReady(false);
       setFirebaseUser(user);
+      setProfileSyncError(null);
 
       if (user && db) {
         try {
           const profile = await fetchOrCreateUserProfile(user);
           setFirebaseProfile(profile);
+          setProfileSyncError(null);
           setDemoPreviewMode(false);
 
           // Listen to own profile document for real-time approval/revocation
@@ -407,6 +411,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
             doc(db, 'users', user.uid),
             (snap) => {
               if (snap.exists()) {
+                setProfileSyncError(null);
                 setFirebaseProfile(
                   normalizeUserProfile(
                     snap.data() as Record<string, unknown>,
@@ -416,11 +421,15 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
               }
             },
             (err) => {
-              console.warn('Own profile listener warning:', err);
+              const msg = err instanceof Error ? err.message : String(err);
+              console.warn('Own profile listener warning:', msg);
+              setProfileSyncError(msg);
             }
           );
         } catch (err) {
-          console.warn('Could not fetch or create Firestore user profile:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn('Could not fetch or create Firestore user profile:', msg);
+          setProfileSyncError(msg);
           setFirebaseProfile({
             uid: user.uid,
             email: user.email || '',
@@ -438,6 +447,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         setFirebaseProfile(null);
+        setProfileSyncError(null);
         setLiveUsers([]);
         setLiveExpenses([]);
         setLiveAttendance([]);
@@ -633,26 +643,32 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const refreshApprovalStatus = useCallback(async () => {
     if (!firebaseUser || !db) return;
     try {
-      const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const snap = await getDoc(userRef);
       if (snap.exists()) {
         const normalized = normalizeUserProfile(
           snap.data() as Record<string, unknown>,
           firebaseUser.uid
         );
+        setProfileSyncError(null);
         setFirebaseProfile(normalized);
         if (normalized.approved && normalized.role !== 'guest') {
           showToast('Account approved! Loading workspace...', 'success');
         } else {
-          showToast('Still awaiting administrator approval.', 'info');
+          showToast('Profile synced. Still awaiting CEO approval.', 'info');
         }
+      } else {
+        const created = await fetchOrCreateUserProfile(firebaseUser);
+        setProfileSyncError(null);
+        if (created) setFirebaseProfile(created);
+        showToast('Created users/{uid} in Firestore. Awaiting CEO approval.', 'info');
       }
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Unable to refresh status',
-        'error'
-      );
+      const msg = err instanceof Error ? err.message : 'Unable to refresh status';
+      setProfileSyncError(msg);
+      showToast(msg, 'error');
     }
-  }, [firebaseUser, showToast]);
+  }, [firebaseUser, fetchOrCreateUserProfile, showToast]);
 
   // Auth Actions
   const loginWithGoogle = useCallback(async () => {
@@ -672,27 +688,46 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     async (email: string, password: string, name: string) => {
       const cred = await registerWithEmail(email, password);
       if (db && cred.user) {
-        const guestPayload = {
-          uid: cred.user.uid,
-          email: cred.user.email || email,
-          name: name.trim() || cred.user.displayName || 'New User',
-          photoURL: cred.user.photoURL || '',
-          role: 'guest' as const,
-          approved: false,
-          permissions: { ...DEFAULT_GUEST_PERMISSIONS },
-          department: 'Store' as const,
-          site: 'Plant 1 - Chakan',
-          approval_limit: 0,
-          active: true,
-          createdAt: serverTimestamp(),
-        };
-        await setDoc(doc(db, 'users', cred.user.uid), guestPayload);
-        setFirebaseProfile(
-          normalizeUserProfile(
-            { ...guestPayload, createdAt: new Date().toISOString() },
-            cred.user.uid
-          )
-        );
+        const cleanName = name.trim() || cred.user.displayName || 'New User';
+        const userRef = doc(db, 'users', cred.user.uid);
+        try {
+          const existingSnap = await getDoc(userRef);
+          if (existingSnap.exists()) {
+            await updateDoc(userRef, { name: cleanName });
+            setFirebaseProfile(
+              normalizeUserProfile(
+                { ...existingSnap.data(), name: cleanName },
+                cred.user.uid
+              )
+            );
+          } else {
+            const guestPayload = {
+              uid: cred.user.uid,
+              email: cred.user.email || email,
+              name: cleanName,
+              photoURL: cred.user.photoURL || '',
+              role: 'guest' as const,
+              approved: false,
+              permissions: { ...DEFAULT_GUEST_PERMISSIONS },
+              department: 'Store' as const,
+              site: 'Plant 1 - Chakan',
+              approval_limit: 0,
+              active: true,
+              createdAt: serverTimestamp(),
+            };
+            await setDoc(userRef, guestPayload);
+            setFirebaseProfile(
+              normalizeUserProfile(
+                { ...guestPayload, createdAt: new Date().toISOString() },
+                cred.user.uid
+              )
+            );
+          }
+          setProfileSyncError(null);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setProfileSyncError(msg);
+        }
       }
       setDemoPreviewMode(false);
       showToast('Account registered. Awaiting administrator approval.', 'info');
@@ -703,6 +738,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     await signOutUser();
     setFirebaseProfile(null);
+    setProfileSyncError(null);
     setDemoPreviewMode(false);
     setLiveUsers([]);
     setLiveExpenses([]);
@@ -1757,6 +1793,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     firebaseProfile,
     authReady,
     isApprovedUser,
+    profileSyncError,
     isDemoPreviewMode: canUseDemoPreview,
     setDemoPreviewMode,
     demoRole,
