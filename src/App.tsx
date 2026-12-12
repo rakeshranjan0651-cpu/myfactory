@@ -21,6 +21,7 @@ function FactoryWorkspace() {
     firebaseUser,
     firebaseProfile,
     isApprovedUser,
+    firestoreAccessError,
     isDemoPreviewMode,
     activeSection,
     setActiveSection,
@@ -195,6 +196,16 @@ function FactoryWorkspace() {
 
           {/* Main Content Viewport */}
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+            {firestoreAccessError && !isDemoPreviewMode && (
+              <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold">Firestore read blocked:</span>{' '}
+                  <span className="font-mono">{firestoreAccessError}</span>. Publish the updated{' '}
+                  <code className="font-mono">firestore.rules</code> in Firebase Console → Firestore Database → Rules for{' '}
+                  <code className="font-mono">my-factory-e065c</code>.
+                </div>
+              </div>
+            )}
             {loadingData ? (
               <div className="space-y-4">
                 <div className="h-24 bg-slate-200/70 rounded-lg animate-pulse" />

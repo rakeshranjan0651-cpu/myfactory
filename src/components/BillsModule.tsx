@@ -4,6 +4,7 @@ import { useFactory } from '../context/FactoryContext';
 import { uploadAttachment } from '../firebaseConfig';
 import type { BillType } from '../types';
 import { formatINR, formatShortDate, todayISO } from '../utils/formatters';
+import { AttachmentModal } from './AttachmentModal';
 import { StatusBadge } from './StatusBadge';
 
 export function BillsModule() {
@@ -28,6 +29,10 @@ export function BillsModule() {
   const [invoiceUrl, setInvoiceUrl] = useState<string | null>(null);
   const [invoiceFileName, setInvoiceFileName] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [previewInvoice, setPreviewInvoice] = useState<{
+    url: string;
+    fileName: string | null;
+  } | null>(null);
 
   const [payingBillId, setPayingBillId] = useState<string | null>(null);
   const [payRef, setPayRef] = useState('');
@@ -57,18 +62,28 @@ export function BillsModule() {
   );
 
   const handleInvoiceUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     setUploading(true);
     try {
       const res = await uploadAttachment('invoices', file);
       setInvoiceUrl(res.url);
       setInvoiceFileName(res.fileName);
-      showToast(`Uploaded ${res.fileName}`, 'success');
-    } catch {
-      showToast('Failed to upload invoice', 'error');
+      showToast(
+        res.storageMode === 'inline'
+          ? `Attached ${res.fileName} (saved inline)`
+          : `Uploaded ${res.fileName}`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to upload invoice',
+        'error'
+      );
     } finally {
       setUploading(false);
+      input.value = '';
     }
   };
 
@@ -79,20 +94,27 @@ export function BillsModule() {
       showToast('Enter provider, period, and valid INR amount.', 'error');
       return;
     }
-    await createOperatingBill({
-      site,
-      billType,
-      providerName,
-      billingPeriod,
-      amount: numAmt,
-      dueDate,
-      invoiceUrl,
-      invoiceFileName,
-    });
-    setFormOpen(false);
-    setAmount('');
-    setInvoiceUrl(null);
-    setInvoiceFileName(null);
+    try {
+      await createOperatingBill({
+        site,
+        billType,
+        providerName,
+        billingPeriod,
+        amount: numAmt,
+        dueDate,
+        invoiceUrl,
+        invoiceFileName,
+      });
+      setFormOpen(false);
+      setAmount('');
+      setInvoiceUrl(null);
+      setInvoiceFileName(null);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to save operating bill.',
+        'error'
+      );
+    }
   };
 
   return (
@@ -220,14 +242,18 @@ export function BillsModule() {
                     </td>
                     <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
                       {bill.invoiceUrl ? (
-                        <a
-                          href={bill.invoiceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-blue-600 hover:underline"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewInvoice({
+                              url: bill.invoiceUrl!,
+                              fileName: bill.invoiceFileName,
+                            })
+                          }
+                          className="text-blue-600 hover:underline cursor-pointer"
                         >
                           {bill.invoiceFileName || 'View Invoice'}
-                        </a>
+                        </button>
                       ) : (
                         bill.invoiceFileName || '—'
                       )}
@@ -406,9 +432,22 @@ export function BillsModule() {
                     />
                   </label>
                   {invoiceFileName && (
-                    <span className="text-xs text-slate-600 truncate">
-                      {invoiceFileName}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs text-slate-600 truncate">
+                        {invoiceFileName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInvoiceUrl(null);
+                          setInvoiceFileName(null);
+                        }}
+                        aria-label="Remove invoice file"
+                        className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -433,6 +472,11 @@ export function BillsModule() {
           </div>
         </div>
       )}
+      <AttachmentModal
+        url={previewInvoice?.url || null}
+        fileName={previewInvoice?.fileName || null}
+        onClose={() => setPreviewInvoice(null)}
+      />
     </div>
   );
 }

@@ -121,7 +121,7 @@ export function SettingsModule() {
       const initialPermissions =
         approveMode && existing.role === 'guest'
           ? getDefaultPermissionsForRole(initialRole)
-          : existing.permissions;
+          : existing.permissions || getDefaultPermissionsForRole(initialRole);
 
       setEditingUser(existing);
       setUName(existing.name);
@@ -219,8 +219,8 @@ export function SettingsModule() {
     });
   };
 
-  const countEnabledPermissions = (perms: UserPermissions) =>
-    PERMISSION_LABELS.filter(({ key }) => Boolean(perms[key])).length;
+  const countEnabledPermissions = (perms?: Partial<UserPermissions>) =>
+    PERMISSION_LABELS.filter(({ key }) => Boolean(perms?.[key])).length;
 
   return (
     <div className="space-y-6">

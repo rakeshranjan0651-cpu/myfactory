@@ -18,6 +18,7 @@ export function DemoRoleBanner({ onOpenAuth }: { onOpenAuth: () => void }) {
     switchDemoRole,
     isDemoPreviewMode,
     setDemoPreviewMode,
+    setActiveSection,
     firebaseUser,
     firebaseProfile,
     isApprovedUser,
@@ -80,7 +81,10 @@ export function DemoRoleBanner({ onOpenAuth }: { onOpenAuth: () => void }) {
               {isDemoPreviewMode && (
                 <button
                   type="button"
-                  onClick={() => setDemoPreviewMode(false)}
+                  onClick={() => {
+                    setDemoPreviewMode(false);
+                    setActiveSection('overview');
+                  }}
                   className="px-2.5 py-1 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-500 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Exit Role Preview

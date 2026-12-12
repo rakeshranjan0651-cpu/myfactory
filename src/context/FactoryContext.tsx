@@ -18,6 +18,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../data/seedData';
 import {
   DEFAULT_GUEST_PERMISSIONS,
+  getDefaultPermissionsForRole,
   type AttendanceCorrection,
   type AttendanceRecord,
   type AuditEntry,
@@ -68,7 +70,8 @@ import {
 
 function normalizeUserProfile(
   raw: Record<string, unknown>,
-  fallbackUid: string
+  fallbackUid: string,
+  options?: { demoSeedFallback?: boolean }
 ): UserProfile {
   const role = (typeof raw.role === 'string' ? raw.role : 'guest') as UserRole;
   const createdRaw = raw.createdAt as
@@ -82,8 +85,14 @@ function normalizeUserProfile(
       ? createdRaw.toDate().toISOString()
       : new Date().toISOString();
 
-  const rawPerms = (raw.permissions || {}) as Partial<UserPermissions>;
-  const permissions: UserPermissions = {
+  const hasPermsObject = Boolean(raw.permissions && typeof raw.permissions === 'object');
+  const rawPerms = (hasPermsObject ? raw.permissions : {}) as Partial<UserPermissions>;
+  const demoFallbackPerms =
+    options?.demoSeedFallback && !hasPermsObject && role !== 'guest'
+      ? getDefaultPermissionsForRole(role)
+      : null;
+
+  const permissions: UserPermissions = demoFallbackPerms ?? {
     dashboard: Boolean(rawPerms.dashboard),
     daily_entry: Boolean(rawPerms.daily_entry),
     labour_logs: Boolean(rawPerms.labour_logs),
@@ -92,13 +101,18 @@ function normalizeUserProfile(
     reports: Boolean(rawPerms.reports),
   };
 
+  const approved =
+    options?.demoSeedFallback && typeof raw.approved !== 'boolean'
+      ? role !== 'guest'
+      : raw.approved === true && role !== 'guest';
+
   return {
-    uid: typeof raw.uid === 'string' ? raw.uid : fallbackUid,
+    uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : fallbackUid,
     name: typeof raw.name === 'string' ? raw.name : 'New User',
     email: typeof raw.email === 'string' ? raw.email : '',
     photoURL: typeof raw.photoURL === 'string' ? raw.photoURL : '',
     role,
-    approved: raw.approved === true && role !== 'guest',
+    approved,
     permissions,
     department: (typeof raw.department === 'string'
       ? raw.department
@@ -114,7 +128,7 @@ function normalizeUserProfile(
   };
 }
 
-const DEMO_STORAGE_KEY = 'forgeops_demo_state_v1';
+const DEMO_STORAGE_KEY = 'forgeops_demo_state_v2';
 
 interface DemoState {
   users: UserProfile[];
@@ -128,6 +142,10 @@ interface DemoState {
 
 function loadInitialDemoState(): DemoState {
   try {
+    // Clear obsolete pre-RBAC v1 cache if present so stale unpermissioned profiles cannot persist
+    if (localStorage.getItem('forgeops_demo_state_v1')) {
+      localStorage.removeItem('forgeops_demo_state_v1');
+    }
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<DemoState>;
@@ -139,7 +157,13 @@ function loadInitialDemoState(): DemoState {
         parsed.config
       ) {
         return {
-          users: parsed.users,
+          users: parsed.users.map((u, idx) =>
+            normalizeUserProfile(
+              u as unknown as Record<string, unknown>,
+              u?.uid || `usr-demo-${idx}`,
+              { demoSeedFallback: true }
+            )
+          ),
           config: parsed.config,
           expenses: parsed.expenses,
           attendance: Array.isArray(parsed.attendance) ? parsed.attendance : SEED_ATTENDANCE,
@@ -173,6 +197,7 @@ interface FactoryContextValue {
   authReady: boolean;
   isApprovedUser: boolean;
   profileSyncError: string | null;
+  firestoreAccessError: string | null;
   isDemoPreviewMode: boolean;
   setDemoPreviewMode: (enabled: boolean) => void;
   demoRole: UserRole;
@@ -294,6 +319,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState<boolean>(!isFirebaseConfigured);
   const [firebaseProfile, setFirebaseProfile] = useState<UserProfile | null>(null);
   const [profileSyncError, setProfileSyncError] = useState<string | null>(null);
+  const [firestoreAccessError, setFirestoreAccessError] = useState<string | null>(null);
   const [firebaseConnected, setFirebaseConnected] = useState<boolean>(false);
   const [firebaseStatusMessage, setFirebaseStatusMessage] = useState<string>(
     isFirebaseConfigured
@@ -404,6 +430,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
           const profile = await fetchOrCreateUserProfile(user);
           setFirebaseProfile(profile);
           setProfileSyncError(null);
+          setFirestoreAccessError(null);
           setDemoPreviewMode(false);
 
           // Listen to own profile document for real-time approval/revocation
@@ -412,12 +439,23 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
             (snap) => {
               if (snap.exists()) {
                 setProfileSyncError(null);
-                setFirebaseProfile(
-                  normalizeUserProfile(
-                    snap.data() as Record<string, unknown>,
-                    user.uid
-                  )
+                const nextProfile = normalizeUserProfile(
+                  snap.data() as Record<string, unknown>,
+                  user.uid
                 );
+                setFirebaseProfile((prev) => {
+                  // When an unapproved user becomes newly approved, ensure live workspace opens directly
+                  if (
+                    prev &&
+                    (!prev.approved || prev.role === 'guest') &&
+                    nextProfile.approved &&
+                    nextProfile.role !== 'guest'
+                  ) {
+                    setDemoPreviewMode(false);
+                    setFirestoreAccessError(null);
+                  }
+                  return nextProfile;
+                });
               }
             },
             (err) => {
@@ -448,6 +486,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
       } else {
         setFirebaseProfile(null);
         setProfileSyncError(null);
+        setFirestoreAccessError(null);
         setLiveUsers([]);
         setLiveExpenses([]);
         setLiveAttendance([]);
@@ -483,42 +522,97 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
 
   // Live Firestore subscriptions ONLY when authenticated, approved, and not in CEO role preview
   useEffect(() => {
-    if (!usingLiveFirestore || !db || !firebaseUser || !isApprovedUser) return;
+    if (!usingLiveFirestore || !db || !firebaseUser || !isApprovedUser || !firebaseProfile) {
+      return;
+    }
     setLoadingData(true);
+    setFirestoreAccessError(null);
+
+    const role = firebaseProfile.role;
+    const uid = firebaseUser.uid;
+    const dept = firebaseProfile.department;
+    const site = firebaseProfile.site;
+    const isPlantWideReader =
+      role === 'CEO' || role === 'Plant Head' || role === 'Accounts';
+    const isDeptMgr = role === 'Department Manager';
+    const isGuard = role === 'Security Guard';
 
     const unsubs: Array<() => void> = [];
 
     const onListenerError = (path: string, op: OperationType) => (err: unknown) => {
       setLoadingData(false);
+      const rawMsg = err instanceof Error ? err.message : String(err);
       try {
         handleFirestoreError(err, op, path);
       } catch (wrapped) {
         const msg = wrapped instanceof Error ? wrapped.message : String(wrapped);
         setFirebaseStatusMessage(
-          `Firestore access error on ${path}. Deploy firestore.rules to my-factory-e065c or use Demo Role Switcher.`
+          `Firestore access error on ${path}. Publish firestore.rules to my-factory-e065c.`
         );
-        console.warn('Firestore listener fallback:', msg);
-        if (firebaseProfile?.role === 'CEO') {
-          setDemoPreviewMode(true);
-        }
+        setFirestoreAccessError(`${path}: ${rawMsg}`);
+        console.warn('Firestore listener error:', msg);
         showToast(
-          'Firestore rules denied read. Deploy updated firestore.rules to my-factory-e065c.',
+          `Firestore blocked ${path}. Publish updated firestore.rules in Firebase Console.`,
           'error'
         );
       }
     };
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'users'), limit(100)),
-        (snap) => {
-          setLiveUsers(snap.docs.map((d) => d.data() as UserProfile));
-          setLoadingData(false);
-        },
-        onListenerError('users', OperationType.LIST)
-      )
-    );
+    // 1. Users (scoped per firestore.rules)
+    if (isPlantWideReader) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), limit(100)),
+          (snap) => {
+            setLiveUsers(
+              snap.docs.map((d) =>
+                normalizeUserProfile(d.data() as Record<string, unknown>, d.id)
+              )
+            );
+            setFirestoreAccessError(null);
+            setLoadingData(false);
+          },
+          onListenerError('users', OperationType.LIST)
+        )
+      );
+    } else if (isDeptMgr) {
+      let deptUsers: UserProfile[] = [];
+      let selfUsers: UserProfile[] = [];
+      const syncUsers = () => {
+        const map = new Map<string, UserProfile>();
+        [...deptUsers, ...selfUsers].forEach((u) => map.set(u.uid, u));
+        setLiveUsers(Array.from(map.values()));
+        setLoadingData(false);
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), where('department', '==', dept), limit(100)),
+          (snap) => {
+            deptUsers = snap.docs.map((d) =>
+              normalizeUserProfile(d.data() as Record<string, unknown>, d.id)
+            );
+            syncUsers();
+          },
+          onListenerError('users', OperationType.LIST)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), where('uid', '==', uid), limit(5)),
+          (snap) => {
+            selfUsers = snap.docs.map((d) =>
+              normalizeUserProfile(d.data() as Record<string, unknown>, d.id)
+            );
+            syncUsers();
+          },
+          onListenerError('users', OperationType.LIST)
+        )
+      );
+    } else {
+      setLiveUsers([firebaseProfile]);
+    }
 
+    // 2. Factory Config (all approved users)
     unsubs.push(
       onSnapshot(
         doc(db, 'factory_config', 'default'),
@@ -531,63 +625,217 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'expenses'), orderBy('updatedAt', 'desc'), limit(100)),
-        (snap) => {
-          setLiveExpenses(snap.docs.map((d) => d.data() as ExpenseRequest));
-          setLoadingData(false);
-        },
-        onListenerError('expenses', OperationType.LIST)
-      )
-    );
+    // 3. Expenses (scoped per firestore.rules; sorted client-side when filtered to avoid composite index requirements)
+    const sortExpensesDesc = (items: ExpenseRequest[]) =>
+      [...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'attendance'), orderBy('date', 'desc'), limit(100)),
-        (snap) => {
-          setLiveAttendance(snap.docs.map((d) => d.data() as AttendanceRecord));
-        },
-        onListenerError('attendance', OperationType.LIST)
-      )
-    );
+    if (isPlantWideReader) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'expenses'), orderBy('updatedAt', 'desc'), limit(100)),
+          (snap) => {
+            setLiveExpenses(snap.docs.map((d) => d.data() as ExpenseRequest));
+            setLoadingData(false);
+          },
+          onListenerError('expenses', OperationType.LIST)
+        )
+      );
+    } else if (isDeptMgr) {
+      let deptExpenses: ExpenseRequest[] = [];
+      let ownExpenses: ExpenseRequest[] = [];
+      const syncExpenses = () => {
+        const map = new Map<string, ExpenseRequest>();
+        [...deptExpenses, ...ownExpenses].forEach((e) => map.set(e.id, e));
+        setLiveExpenses(sortExpensesDesc(Array.from(map.values())));
+        setLoadingData(false);
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'expenses'), where('department', '==', dept), limit(100)),
+          (snap) => {
+            deptExpenses = snap.docs.map((d) => d.data() as ExpenseRequest);
+            syncExpenses();
+          },
+          onListenerError('expenses', OperationType.LIST)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'expenses'), where('submitterId', '==', uid), limit(100)),
+          (snap) => {
+            ownExpenses = snap.docs.map((d) => d.data() as ExpenseRequest);
+            syncExpenses();
+          },
+          onListenerError('expenses', OperationType.LIST)
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'expenses'), where('submitterId', '==', uid), limit(100)),
+          (snap) => {
+            setLiveExpenses(
+              sortExpensesDesc(snap.docs.map((d) => d.data() as ExpenseRequest))
+            );
+            setLoadingData(false);
+          },
+          onListenerError('expenses', OperationType.LIST)
+        )
+      );
+    }
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'wage_payouts'), orderBy('updatedAt', 'desc'), limit(100)),
-        (snap) => {
-          setLiveWages(snap.docs.map((d) => d.data() as WagePayout));
-        },
-        onListenerError('wage_payouts', OperationType.LIST)
-      )
-    );
+    // 4. Attendance (scoped per firestore.rules)
+    const sortAttDesc = (items: AttendanceRecord[]) =>
+      [...items].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'operating_bills'), orderBy('dueDate', 'asc'), limit(100)),
-        (snap) => {
-          setLiveBills(snap.docs.map((d) => d.data() as OperatingBill));
-        },
-        onListenerError('operating_bills', OperationType.LIST)
-      )
-    );
+    if (isPlantWideReader) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), orderBy('date', 'desc'), limit(100)),
+          (snap) => {
+            setLiveAttendance(snap.docs.map((d) => d.data() as AttendanceRecord));
+          },
+          onListenerError('attendance', OperationType.LIST)
+        )
+      );
+    } else if (isDeptMgr) {
+      let deptAtt: AttendanceRecord[] = [];
+      let ownAtt: AttendanceRecord[] = [];
+      const syncAtt = () => {
+        const map = new Map<string, AttendanceRecord>();
+        [...deptAtt, ...ownAtt].forEach((a) => map.set(a.id, a));
+        setLiveAttendance(sortAttDesc(Array.from(map.values())));
+      };
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('department', '==', dept), limit(100)),
+          (snap) => {
+            deptAtt = snap.docs.map((d) => d.data() as AttendanceRecord);
+            syncAtt();
+          },
+          onListenerError('attendance', OperationType.LIST)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('userId', '==', uid), limit(100)),
+          (snap) => {
+            ownAtt = snap.docs.map((d) => d.data() as AttendanceRecord);
+            syncAtt();
+          },
+          onListenerError('attendance', OperationType.LIST)
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'attendance'), where('userId', '==', uid), limit(100)),
+          (snap) => {
+            setLiveAttendance(
+              sortAttDesc(snap.docs.map((d) => d.data() as AttendanceRecord))
+            );
+          },
+          onListenerError('attendance', OperationType.LIST)
+        )
+      );
+    }
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'diesel_meter_logs'), orderBy('date', 'desc'), limit(100)),
-        (snap) => {
-          setLiveDieselLogs(snap.docs.map((d) => d.data() as DieselMeterLog));
-        },
-        onListenerError('diesel_meter_logs', OperationType.LIST)
-      )
-    );
+    // 5. Wage Payouts (scoped per firestore.rules)
+    const sortWagesDesc = (items: WagePayout[]) =>
+      [...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    if (isPlantWideReader) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'wage_payouts'), orderBy('updatedAt', 'desc'), limit(100)),
+          (snap) => {
+            setLiveWages(snap.docs.map((d) => d.data() as WagePayout));
+          },
+          onListenerError('wage_payouts', OperationType.LIST)
+        )
+      );
+    } else if (isDeptMgr) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'wage_payouts'), where('department', '==', dept), limit(100)),
+          (snap) => {
+            setLiveWages(sortWagesDesc(snap.docs.map((d) => d.data() as WagePayout)));
+          },
+          onListenerError('wage_payouts', OperationType.LIST)
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'wage_payouts'), where('workerId', '==', uid), limit(100)),
+          (snap) => {
+            setLiveWages(sortWagesDesc(snap.docs.map((d) => d.data() as WagePayout)));
+          },
+          onListenerError('wage_payouts', OperationType.LIST)
+        )
+      );
+    }
+
+    // 6. Operating Bills (only CEO, Plant Head, Accounts, Department Manager per firestore.rules)
+    if (isPlantWideReader || isDeptMgr) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'operating_bills'), orderBy('dueDate', 'asc'), limit(100)),
+          (snap) => {
+            setLiveBills(snap.docs.map((d) => d.data() as OperatingBill));
+          },
+          onListenerError('operating_bills', OperationType.LIST)
+        )
+      );
+    } else {
+      setLiveBills([]);
+    }
+
+    // 7. Diesel & Meter Logs (CEO, Plant Head, Accounts, Dept Manager, or Security Guard for own site)
+    const sortDieselDesc = (items: DieselMeterLog[]) =>
+      [...items].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    if (isPlantWideReader || isDeptMgr) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'diesel_meter_logs'), orderBy('date', 'desc'), limit(100)),
+          (snap) => {
+            setLiveDieselLogs(snap.docs.map((d) => d.data() as DieselMeterLog));
+          },
+          onListenerError('diesel_meter_logs', OperationType.LIST)
+        )
+      );
+    } else if (isGuard) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'diesel_meter_logs'), where('site', '==', site), limit(100)),
+          (snap) => {
+            setLiveDieselLogs(
+              sortDieselDesc(snap.docs.map((d) => d.data() as DieselMeterLog))
+            );
+          },
+          onListenerError('diesel_meter_logs', OperationType.LIST)
+        )
+      );
+    } else {
+      setLiveDieselLogs([]);
+    }
 
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [usingLiveFirestore, firebaseUser, isApprovedUser, showToast]);
+  }, [
+    usingLiveFirestore,
+    firebaseUser,
+    isApprovedUser,
+    firebaseProfile?.role,
+    firebaseProfile?.department,
+    firebaseProfile?.site,
+    firebaseProfile,
+    showToast,
+  ]);
 
-  const users = usingLiveFirestore ? liveUsers.map((u) => normalizeUserProfile(u as unknown as Record<string, unknown>, u.uid)) : demoState.users;
+  const users = usingLiveFirestore ? liveUsers : demoState.users;
   const config = usingLiveFirestore ? liveConfig : demoState.config;
   const expenses = usingLiveFirestore ? liveExpenses : demoState.expenses;
   const attendance = usingLiveFirestore ? liveAttendance : demoState.attendance;
@@ -601,7 +849,11 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
         demoState.users.find((u) => u.role === demoRole) ||
         demoState.users[0] ||
         SEED_USERS[0];
-      return matched;
+      return normalizeUserProfile(
+        matched as unknown as Record<string, unknown>,
+        matched.uid || 'usr-demo',
+        { demoSeedFallback: true }
+      );
     }
     if (firebaseProfile) {
       return firebaseProfile;
@@ -1794,6 +2046,7 @@ export function FactoryProvider({ children }: { children: React.ReactNode }) {
     authReady,
     isApprovedUser,
     profileSyncError,
+    firestoreAccessError,
     isDemoPreviewMode: canUseDemoPreview,
     setDemoPreviewMode,
     demoRole,

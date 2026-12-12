@@ -1,14 +1,14 @@
-import type { NavSection, UserProfile } from '../types';
+import { DEFAULT_GUEST_PERMISSIONS, type NavSection, type UserProfile } from '../types';
 
 export function isSectionPermitted(
   user: UserProfile,
   section: NavSection
 ): boolean {
-  if (!user.approved || user.role === 'guest' || !user.active) {
+  if (!user || !user.approved || user.role === 'guest' || !user.active) {
     return false;
   }
 
-  const p = user.permissions;
+  const p = user.permissions ?? DEFAULT_GUEST_PERMISSIONS;
   switch (section) {
     case 'overview':
       return Boolean(p.dashboard || p.reports);

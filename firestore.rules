@@ -358,7 +358,7 @@ service cloud.firestore {
             incoming().status in ['Approved', 'Returned', 'Rejected', 'Submitted'] &&
             (
               (isCEO() && existing().routedToRole in ['CEO', 'Plant Head', 'Department Manager']) ||
-              (isPlantHead() && existing().routedToRole == 'Plant Head' && existing().estimatedAmount <= currentApprovalLimit()) ||
+              (isPlantHead() && existing().routedToRole == 'Plant Head' && (incoming().status != 'Approved' || existing().estimatedAmount <= currentApprovalLimit())) ||
               (isDeptManager() && existing().routedToRole == 'Department Manager' && existing().department == currentDept() && (incoming().status != 'Approved' || existing().estimatedAmount <= currentApprovalLimit()))
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([

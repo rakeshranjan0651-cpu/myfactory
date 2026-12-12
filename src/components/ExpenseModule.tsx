@@ -23,9 +23,10 @@ import {
   canViewExpense,
   computeExpenseRoute,
 } from '../utils/routing';
+import { AttachmentModal } from './AttachmentModal';
 import { StatusBadge } from './StatusBadge';
 
-type FilterTab = 'all' | 'pending_me' | 'mine' | 'accounts';
+type FilterTab = 'all' | 'pending_me' | 'mine' | 'rejected' | 'accounts';
 
 export function ExpenseModule() {
   const {
@@ -65,6 +66,10 @@ export function ExpenseModule() {
   const [receiptFileName, setReceiptFileName] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [submittingForm, setSubmittingForm] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    url: string;
+    fileName: string | null;
+  } | null>(null);
 
   // Detail modal action inputs
   const [actionNote, setActionNote] = useState('');
@@ -87,6 +92,16 @@ export function ExpenseModule() {
     [visibleExpenses, currentUser]
   );
 
+  const myRequestsCount = useMemo(
+    () => visibleExpenses.filter((e) => e.submitterId === currentUser.uid).length,
+    [visibleExpenses, currentUser.uid]
+  );
+
+  const rejectedCount = useMemo(
+    () => visibleExpenses.filter((e) => e.status === 'Rejected').length,
+    [visibleExpenses]
+  );
+
   const filteredExpenses = useMemo(() => {
     return visibleExpenses.filter((e) => {
       if (tab === 'pending_me') {
@@ -97,6 +112,8 @@ export function ExpenseModule() {
         if (!actionable) return false;
       } else if (tab === 'mine') {
         if (e.submitterId !== currentUser.uid) return false;
+      } else if (tab === 'rejected') {
+        if (e.status !== 'Rejected') return false;
       } else if (tab === 'accounts') {
         if (!['Approved', 'Verified', 'Paid', 'Closed'].includes(e.status)) {
           return false;
@@ -157,19 +174,52 @@ export function ExpenseModule() {
     setFormOpen(true);
   };
 
+  const openCloneFromRejected = (exp: ExpenseRequest) => {
+    setEditingExpense(null);
+    setDepartment(exp.department);
+    setSite(exp.site);
+    setCategory(exp.category);
+    setDescription(exp.description);
+    setEstimatedAmount(String(exp.estimatedAmount));
+    setCostCentre(exp.costCentre);
+    setReceiptUrl(exp.receiptUrl);
+    setReceiptFileName(exp.receiptFileName);
+    setSelectedExpenseId(null);
+    setFormOpen(true);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     setUploadingFile(true);
     try {
       const res = await uploadAttachment('receipts', file);
       setReceiptUrl(res.url);
       setReceiptFileName(res.fileName);
-      showToast(`Attached ${res.fileName}`, 'success');
-    } catch {
-      showToast('Failed to attach receipt file', 'error');
+      showToast(
+        res.storageMode === 'inline'
+          ? `Attached ${res.fileName} (saved inline)`
+          : `Uploaded ${res.fileName}`,
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to attach receipt file';
+      showToast(msg, 'error');
     } finally {
       setUploadingFile(false);
+      input.value = '';
+    }
+  };
+
+  const runAction = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Action failed. Check Firestore permissions.',
+        'error'
+      );
     }
   };
 
@@ -206,6 +256,11 @@ export function ExpenseModule() {
         });
       }
       setFormOpen(false);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to save expense request.',
+        'error'
+      );
     } finally {
       setSubmittingForm(false);
     }
@@ -286,7 +341,20 @@ export function ExpenseModule() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              My Requests
+              My Requests ({myRequestsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('rejected')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                tab === 'rejected'
+                  ? 'bg-white text-red-700 shadow-xs'
+                  : rejectedCount > 0
+                  ? 'text-red-700 hover:text-red-800'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Rejected ({rejectedCount})
             </button>
             {(currentUser.role === 'Accounts' ||
               currentUser.role === 'CEO' ||
@@ -397,6 +465,16 @@ export function ExpenseModule() {
                         <div className="text-xs text-slate-500 truncate">
                           {exp.costCentre} · {exp.description}
                         </div>
+                        {exp.status === 'Rejected' && exp.rejectionReason && (
+                          <div className="text-xs text-red-700 truncate mt-0.5">
+                            Reason: {exp.rejectionReason}
+                          </div>
+                        )}
+                        {exp.status === 'Returned' && exp.returnReason && (
+                          <div className="text-xs text-orange-700 truncate mt-0.5">
+                            Returned: {exp.returnReason}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
                         {exp.department} · {exp.site}
@@ -406,7 +484,11 @@ export function ExpenseModule() {
                       </td>
                       <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
                         {exp.routedToRole === 'None'
-                          ? 'Completed / Submitter'
+                          ? exp.status === 'Rejected'
+                            ? 'Rejected (Terminal)'
+                            : exp.status === 'Returned'
+                            ? 'Returned to Submitter'
+                            : 'Completed / Submitter'
                           : exp.routedToRole}
                       </td>
                       <td className="py-3 px-3 text-right font-mono-tabular font-medium text-slate-900 whitespace-nowrap">
@@ -577,9 +659,22 @@ export function ExpenseModule() {
                     />
                   </label>
                   {receiptFileName && (
-                    <span className="text-xs text-slate-600 truncate">
-                      {receiptFileName}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs text-slate-600 truncate">
+                        {receiptFileName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceiptUrl(null);
+                          setReceiptFileName(null);
+                        }}
+                        aria-label="Remove attached file"
+                        className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -698,14 +793,40 @@ export function ExpenseModule() {
                     Attachment: {selectedExpense.receiptFileName}
                   </span>
                   {selectedExpense.receiptUrl && (
-                    <a
-                      href={selectedExpense.receiptUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 font-medium hover:underline whitespace-nowrap ml-3"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewAttachment({
+                          url: selectedExpense.receiptUrl!,
+                          fileName: selectedExpense.receiptFileName,
+                        })
+                      }
+                      className="text-blue-600 font-medium hover:underline whitespace-nowrap ml-3 cursor-pointer"
                     >
                       Open Receipt
-                    </a>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {selectedExpense.status === 'Rejected' && (
+                <div className="p-4 rounded-md bg-red-50 border border-red-200 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-900">
+                    <XCircle className="h-4 w-4 text-red-700 shrink-0" aria-hidden="true" />
+                    <span>Expense Rejected</span>
+                  </div>
+                  <p className="text-xs text-red-800 leading-relaxed">
+                    <strong>Reason:</strong>{' '}
+                    {selectedExpense.rejectionReason || 'Rejected by approver.'}
+                  </p>
+                  {selectedExpense.submitterId === currentUser.uid && (
+                    <button
+                      type="button"
+                      onClick={() => openCloneFromRejected(selectedExpense)}
+                      className="px-3 py-1.5 text-xs font-medium bg-red-700 text-white rounded-md hover:bg-red-800 cursor-pointer"
+                    >
+                      Submit New Revised Request
+                    </button>
                   )}
                 </div>
               )}
@@ -776,10 +897,12 @@ export function ExpenseModule() {
                       <button
                         type="button"
                         onClick={() =>
-                          processExpenseApproval(
-                            selectedExpense.id,
-                            'Approved',
-                            actionNote
+                          runAction(() =>
+                            processExpenseApproval(
+                              selectedExpense.id,
+                              'Approved',
+                              actionNote
+                            )
                           )
                         }
                         className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
@@ -791,10 +914,12 @@ export function ExpenseModule() {
                       <button
                         type="button"
                         onClick={() =>
-                          processExpenseApproval(
-                            selectedExpense.id,
-                            'Escalated',
-                            actionNote || 'Exceeds department approval limit'
+                          runAction(() =>
+                            processExpenseApproval(
+                              selectedExpense.id,
+                              'Escalated',
+                              actionNote || 'Exceeds department approval limit'
+                            )
                           )
                         }
                         className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-blue-600 text-white rounded-md hover:bg-blue-700 cursor-pointer"
@@ -807,10 +932,12 @@ export function ExpenseModule() {
                     <button
                       type="button"
                       onClick={() =>
-                        processExpenseApproval(
-                          selectedExpense.id,
-                          'Returned',
-                          actionNote
+                        runAction(() =>
+                          processExpenseApproval(
+                            selectedExpense.id,
+                            'Returned',
+                            actionNote
+                          )
                         )
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-amber-600 text-white rounded-md hover:bg-amber-700 cursor-pointer"
@@ -822,10 +949,12 @@ export function ExpenseModule() {
                     <button
                       type="button"
                       onClick={() =>
-                        processExpenseApproval(
-                          selectedExpense.id,
-                          'Rejected',
-                          actionNote
+                        runAction(() =>
+                          processExpenseApproval(
+                            selectedExpense.id,
+                            'Rejected',
+                            actionNote
+                          )
                         )
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-red-600 text-white rounded-md hover:bg-red-700 cursor-pointer"
@@ -949,6 +1078,11 @@ export function ExpenseModule() {
           </div>
         </div>
       )}
+      <AttachmentModal
+        url={previewAttachment?.url || null}
+        fileName={previewAttachment?.fileName || null}
+        onClose={() => setPreviewAttachment(null)}
+      />
     </div>
   );
 }
